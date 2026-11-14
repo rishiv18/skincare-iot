@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 scripts/daily_commit.log
+.venv/
+certs/
