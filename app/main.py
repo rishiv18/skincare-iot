@@ -4,7 +4,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import REPO, get_settings
 from app.db import init_db
-from app.routes import health, ingest
+from app.routes import catalogue, health, ingest
 
 STATIC = REPO / 'static'
 DOCK_PATHS = {'/readings', '/api/readings/batch', '/api/scans', '/api/dock/cue'}
@@ -23,7 +23,7 @@ def create_app() -> FastAPI:
                 return JSONResponse({'detail': 'This port only serves dock routes'}, status_code=403)
             return await call_next(request)
 
-    for module in (health, ingest):
+    for module in (health, ingest, catalogue):
         app.include_router(module.router)
 
     @app.get('/')
