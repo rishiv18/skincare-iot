@@ -64,3 +64,23 @@ def test_fresh_db(tmp_path):
               'sessions', 'session_steps', 'events', 'devices', 'readings']:
         assert count(db, t) == 0
     assert not Path(str(db) + '.backup-v0').exists()
+
+
+def test_connection_usable_from_another_thread(tmp_path):
+    # FastAPI may run a dependency and its endpoint on different threadpool threads
+    import threading
+    from app.db import connect
+    conn = connect(str(tmp_path / 'x.db'))
+    errors = []
+
+    def use():
+        try:
+            conn.execute('SELECT 1')
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    t = threading.Thread(target=use)
+    t.start()
+    t.join()
+    conn.close()
+    assert errors == []

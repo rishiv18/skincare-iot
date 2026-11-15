@@ -1,28 +1,45 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Skincare Dock</title>
-<style>
-*{box-sizing:border-box}body{font:16px system-ui;background:#f4f2ec;color:#203a35;margin:0}main{max-width:1050px;margin:auto;padding:36px 22px}h1{font-size:38px;margin:5px 0}h2{font-size:21px}.muted{color:#65736c}section{background:white;border-radius:18px;padding:24px;margin:20px 0;border:1px solid #dedfd5}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}label{display:block;margin:12px 0 5px}input,select,button{font:inherit;padding:11px;border:1px solid #bbc8bf;border-radius:8px;width:100%}button{cursor:pointer;background:#244e43;color:white;margin-top:14px}button.secondary{background:#edf1e8;color:#244e43}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:12px 8px;border-bottom:1px solid #eee}code{overflow-wrap:anywhere}#notice{min-height:25px}#scanName{font-size:27px;margin:14px 0}.scroll{overflow:auto}@media(max-width:700px){.grid{grid-template-columns:1fr}}
-</style><main><div class="muted">YOUR ROUTINE, CONNECTED</div><h1>Skincare Dock</h1><p class="muted">Assign your tags, then tap a product to record its selection.</p>
-<section id="login"><h2>Connect to your server</h2><label for="key">API key</label><input id="key" type="password" placeholder="Same key used by your ESP32"><button id="connect">Connect</button><p class="muted">Stored only in this tab’s memory. Enter it again after reloading.</p></section>
-<p id="notice" role="status" aria-live="polite"></p><div id="app" hidden>
-<section><label for="mode">Reader mode</label><select id="mode"><option value="assign">Assign tags — registration scans</option><option value="use">Use products — selection history</option></select><p id="connection" class="muted"></p></section>
-<div class="grid"><section><h2>Latest scan</h2><div id="scanName">Waiting for a tag…</div><code id="uidDisplay">—</code><p id="scanTime" class="muted"></p><p id="environment" class="muted"></p></section>
-<section><h2>Product assignment</h2><form id="form"><label for="uid">Tag UID</label><input id="uid" readonly required placeholder="Scan a tag or edit a product below"><label for="name">Product name</label><input id="name" required maxlength="120"><label for="brand">Brand</label><input id="brand" maxlength="120"><label for="category">Category</label><select id="category"><option>Cleanser</option><option>Toner</option><option>Serum</option><option>Moisturiser</option><option>Sunscreen</option><option>Other</option></select><label for="routine">Routine</label><select id="routine"><option>Both</option><option>AM</option><option>PM</option></select><button>Save assignment</button></form></section></div>
-<section><h2 id="count">Assigned products</h2><div class="scroll"><table><thead><tr><th>Product</th><th>Tag UID</th><th>Routine</th><th></th></tr></thead><tbody id="products"></tbody></table></div></section>
-<section><h2>Recent scans</h2><p class="muted">“Use” means selected, not proof of application. Assignment scans are labelled separately.</p><div class="scroll"><table><thead><tr><th>Time</th><th>Product / UID</th><th>Mode</th></tr></thead><tbody id="history"></tbody></table></div></section></div></main>
-<script>
-const $=id=>document.getElementById(id);let apiKey='',busy=false,lastId=null,connected=false;
-function notice(text){$('notice').textContent=text}
-async function api(path,method='GET',body){const r=await fetch(path,{method,headers:{'X-API-Key':apiKey,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});if(!r.ok)throw Error(`Request failed (${r.status}): ${await r.text()}`);return r.json()}
-function cell(row,text){const c=row.insertCell();c.textContent=text;return c}
-function edit(uid,p){$('uid').value=uid;$('name').value=p?.name||'';$('brand').value=p?.brand||'';$('category').value=p?.category||'Other';$('routine').value=p?.routine||'Both'}
-async function refresh(){if(busy||!connected)return;busy=true;try{const s=await api('/api/state');$('connection').textContent='Server connected · waiting for live reader events';$('mode').value=s.mode;
-$('count').textContent=`Assigned products · ${s.products.length} / 5 planned`;$('products').replaceChildren();for(const p of s.products){const row=$('products').insertRow();cell(row,p.name+(p.brand?' · '+p.brand:''));cell(row,p.uid);cell(row,p.routine);const b=document.createElement('button');b.className='secondary';b.textContent='Edit';b.onclick=()=>edit(p.uid,p);cell(row,'').append(b)}
-$('history').replaceChildren();for(const e of s.scans){const row=$('history').insertRow();cell(row,new Date(e.timestamp).toLocaleString());cell(row,e.product_name||e.uid);cell(row,e.mode==='assign'?'Assignment':'Use')}
-const e=s.scans[0];if(e){const p=s.products.find(p=>p.uid===e.uid);$('scanName').textContent=p?.name||'Unassigned tag';$('uidDisplay').textContent=e.uid;$('scanTime').textContent=new Date(e.timestamp).toLocaleString()+' · '+e.mode;if(lastId!==e.id){if(e.mode==='assign')edit(e.uid,p);lastId=e.id}}
-if(s.reading){const r=s.reading;$('environment').textContent=`${r.temperature} °C · ${r.humidity}% RH · ${new Date(r.timestamp).toLocaleString()}`}
-}catch(e){$('connection').textContent='Connection interrupted';notice(e.message)}finally{busy=false}}
-$('connect').onclick=async()=>{apiKey=$('key').value;try{await api('/api/state');connected=true;$('login').hidden=true;$('app').hidden=false;notice('Connected. Select Assign tags, then tap your first tag.');await refresh()}catch(e){notice(e.message)}};
-$('mode').onchange=async()=>{try{await api('/api/mode','PUT',{mode:$('mode').value});notice('Reader mode updated.');await refresh()}catch(e){notice(e.message)}};
-$('form').onsubmit=async e=>{e.preventDefault();if(!$('uid').value){notice('Scan a tag first.');return}try{await api('/api/tags/'+encodeURIComponent($('uid').value),'PUT',{name:$('name').value,brand:$('brand').value,category:$('category').value,routine:$('routine').value});notice('Product assignment saved.');await refresh()}catch(e){notice(e.message)}};
-setInterval(refresh,700);
-</script></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#244e43">
+<title>Skincare Dock</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<main id="login" class="login" hidden>
+  <div class="login-mark" aria-hidden="true"><span></span><span class="lit"></span><span></span><span></span><span></span></div>
+  <h1>Skincare Dock</h1>
+  <p class="muted">Connect this phone to the dock's server.</p>
+  <form id="loginForm" novalidate>
+    <label for="key">API key</label>
+    <input id="key" type="password" autocomplete="current-password" placeholder="The key your server was started with" required>
+    <label class="check"><input id="remember" type="checkbox" checked> Remember on this device</label>
+    <button id="connectBtn" class="primary" type="submit">Connect</button>
+    <p id="loginError" class="error" role="alert"></p>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header class="top">
+    <h1 id="screenTitle">Today</h1>
+    <span id="dockBadge" class="dock-badge" hidden>Dock offline</span>
+    <button id="logout" class="link" type="button">Log out</button>
+  </header>
+  <section id="view" class="view" tabindex="-1"></section>
+  <nav class="tabs" aria-label="Screens">
+    <button data-tab="today" aria-current="page">Today</button>
+    <button data-tab="routine">Routine</button>
+    <button data-tab="products">Products</button>
+    <button data-tab="plan">Plan</button>
+  </nav>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
