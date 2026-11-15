@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from app import clock
 from app.auth import require_key
 from app.catalogue import bottle_view, bottles_for_product, led_taken, pair, resolve_tag, unpair_bottle
-from app.db import normalize_uid, transaction
+from app.db import normalize_uid, transaction, write_plan_version
 from app.deps import get_conn
 
 router = APIRouter(dependencies=[Depends(require_key)])
@@ -93,6 +93,18 @@ def insert_product(conn, p: ProductIn | LegacyProduct, source: str) -> int:
          clock.iso(clock.utcnow()))).lastrowid
 
 
+def remove_from_plans(conn, bottle_id: int) -> None:
+    now = clock.iso(clock.utcnow())
+    routines = [r['routine'] for r in conn.execute('SELECT DISTINCT routine FROM routine_steps WHERE bottle_id=?',
+                                                   (bottle_id,))]
+    for routine in routines:
+        conn.execute('DELETE FROM routine_steps WHERE routine=? AND bottle_id=?', (routine, bottle_id))
+        for position, row in enumerate(conn.execute('SELECT id FROM routine_steps WHERE routine=? ORDER BY position',
+                                                    (routine,)).fetchall()):
+            conn.execute('UPDATE routine_steps SET position=? WHERE id=?', (position, row['id']))
+        write_plan_version(conn, routine, now)
+
+
 def insert_bottle(conn, product_id: int, led_position: int | None, opened_on: str | None = None) -> int:
     return conn.execute('INSERT INTO bottles(product_id, led_position, opened_on, created_at) VALUES (?,?,?,?)',
                         (product_id, led_position, opened_on, clock.iso(clock.utcnow()))).lastrowid
@@ -147,6 +159,7 @@ def patch_bottle(bottle_id: int, b: BottlePatch, request: Request, conn=Depends(
             conn.execute(f'UPDATE bottles SET {field}=? WHERE id=?', (value, bottle_id))
         if changes.get('status') in ('finished', 'discarded'):
             unpair_bottle(conn, bottle_id)
+            remove_from_plans(conn, bottle_id)
     return bottle_view(conn, bottle_id)
 
 

@@ -95,3 +95,28 @@ def test_dock_online_flag(client, clock):
     assert online() is True
     clock.advance(seconds=6)
     assert online() is False
+
+
+def test_cue_key_changes_whenever_the_light_changes(client, clock):
+    made = make_plan(client, n=2)
+    s = start(client)
+    guide = cue(client)['cue_key']
+    tap(client, made[1]['uid'])
+    wrong = cue(client)['cue_key']
+    clock.advance(seconds=4)
+    back = cue(client)['cue_key']
+    assert len({guide, wrong, back}) == 3
+    client.patch(f"/api/bottles/{made[0]['bottle_id']}", json={'led_position': 4})
+    moved = cue(client)
+    assert moved['led_position'] == 4 and moved['cue_key'] != back
+
+
+def test_cue_key_differs_between_idle_after_sessions(client, clock):
+    make_plan(client, n=1)
+    idle_before = cue(client)['cue_key']
+    s = start(client)
+    complete(client, s)
+    done = cue(client)['cue_key']
+    clock.advance(seconds=6)
+    idle_after = cue(client)['cue_key']
+    assert done != idle_after and done != idle_before

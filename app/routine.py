@@ -153,8 +153,10 @@ def resolve_step(conn, settings: Settings, session_id: str, step_id: int, action
             raise NotFound('Session not found')
         steps = _step_rows(conn, session_id)
         current = steps[session['current_index']] if session['current_index'] < len(steps) else None
-        if (session['outcome'] != 'in_progress' or current is None or current['id'] != step_id
-                or revision != session['revision']):
+        # step_id alone guards against double presses and a second phone: once a step is resolved it is
+        # no longer current. The revision is not compared, because NFC taps also bump it and a user who
+        # taps then presses Done within one poll would otherwise be rejected.
+        if session['outcome'] != 'in_progress' or current is None or current['id'] != step_id:
             raise Conflict(state_of(conn, session))
         now = _now()
         conn.execute('UPDATE session_steps SET status=?, resolved_at=? WHERE id=?',

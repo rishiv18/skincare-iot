@@ -91,7 +91,7 @@ def main(argv=None):
         while not stop.is_set():
             try:
                 cue = dock.poll_cue()
-                key = (cue['revision'], cue['state'], cue['led_position'])
+                key = cue['cue_key']
                 if key != shown:
                     print(f"\r{render(cue, args.positions)}  (rev {cue['revision']})\n> ", end='', flush=True)
                     shown = key

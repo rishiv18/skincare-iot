@@ -263,3 +263,19 @@ def test_latest_scan(client, clock):
     tap(client, made[1]['uid'])
     latest = client.get('/api/scans/latest').json()
     assert latest['tag_uid'] == made[1]['uid'] and latest['bottle']['bottle_id'] == made[1]['bottle_id']
+
+
+def test_done_right_after_matching_tap_succeeds(client, clock):
+    # the phone still holds the pre-tap revision when the user presses Done
+    made = make_plan(client)
+    s = start(client).json()['session']
+    tap(client, made[0]['uid'])
+    r = act(client, s, 'complete')
+    assert r.status_code == 200 and r.json()['session']['index'] == 1
+
+
+def test_second_phone_same_step_still_409(client, clock):
+    make_plan(client)
+    s = start(client).json()['session']
+    act(client, s, 'complete')
+    assert act(client, s, 'skip', revision=s['revision'] + 1).status_code == 409

@@ -9,7 +9,7 @@ from app.deps import get_conn
 
 router = APIRouter(dependencies=[Depends(require_key)])
 
-CUE_TTL_S = 5        # dock clears the light if it hears nothing newer within this time
+CUE_TTL_S = 5        # dock clears the light if no poll succeeds within this time
 WRONG_FLASH_S = 3    # how long a wrong/unknown tap shows on the dock
 DONE_SHOW_S = 5      # how long the "routine finished" cue shows
 
@@ -19,6 +19,18 @@ def _age_s(iso: str) -> float:
 
 
 def build_cue(conn, settings) -> dict:
+    cue = _cue(conn, settings)
+    cue['cue_key'] = f"{cue['state']}:{cue['led_position']}:{cue['session_id']}:{cue['revision']}"
+    return cue
+
+
+def _cue(conn, settings) -> dict:
+    """What the dock should show now.
+
+    Dock contract: apply the cue whenever `cue_key` differs from the last one applied (the state can change
+    without a revision bump, e.g. when a wrong-tap flash ends). Every successful poll resets the expiry;
+    clear the light only if no poll has succeeded for `expires_in_s` seconds.
+    """
     base = {'revision': 0, 'session_id': None, 'step_id': None, 'state': 'idle', 'led_position': None,
             'expires_in_s': CUE_TTL_S, 'server_time': clock.iso(clock.utcnow())}
     state = routine.session_state(conn, settings)

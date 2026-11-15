@@ -84,3 +84,23 @@ def test_connection_usable_from_another_thread(tmp_path):
     t.join()
     conn.close()
     assert errors == []
+
+
+def test_concurrent_first_start_migrates_once(real_db_copy):
+    # run_server.ps1 starts the dock and phone servers together on the same DB
+    import threading
+    errors = []
+
+    def boot():
+        try:
+            init_db(str(real_db_copy))
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=boot) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert count(real_db_copy, 'products') == 4

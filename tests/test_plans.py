@@ -79,3 +79,15 @@ def test_today_lists_due_steps(client, monkeypatch):
     assert t['local_date'] == '2026-11-16'
     assert [s['bottle']['bottle_id'] for s in t['AM']] == [a]
     assert t['PM'] == []
+
+
+def test_retiring_bottle_removes_it_from_plans(client, env):
+    a, b = bottles(client, 2)
+    client.put('/api/routines/AM', json={'steps': [{'bottle_id': a}, {'bottle_id': b}]})
+    client.put('/api/routines/PM', json={'steps': [{'bottle_id': a}]})
+    client.patch(f'/api/bottles/{a}', json={'status': 'finished'})
+    assert [s['bottle']['bottle_id'] for s in client.get('/api/routines/AM').json()['steps']] == [b]
+    assert client.get('/api/routines/PM').json()['steps'] == []
+    assert query(env, "SELECT COUNT(*) FROM plan_versions")[0][0] == 4
+    # the remaining plan can still be saved
+    assert client.put('/api/routines/AM', json={'steps': [{'bottle_id': b}]}).status_code == 200

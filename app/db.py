@@ -165,6 +165,9 @@ def init_db(path: str, led_positions: int = 5) -> None:
                 shutil.copy(path, backup)
                 conn = connect(path)
         with transaction(conn):
+            # another process may have migrated while we waited for the write lock
+            if conn.execute('PRAGMA user_version').fetchone()[0] >= SCHEMA_VERSION:
+                return
             _migrate_v0_to_v1(conn, led_positions)
             conn.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
     finally:
