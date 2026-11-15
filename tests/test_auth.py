@@ -27,7 +27,6 @@ def test_key_unset(env, monkeypatch):
     assert r.json()['detail'] == 'SKINCARE_API_KEY is not set on the server'
 
 
-@pytest.mark.xfail(reason='dock cue route arrives in Task 6', strict=True)
 def test_dock_only_blocks_ui_routes(env, monkeypatch):
     monkeypatch.setenv('SKINCARE_DOCK_ONLY', '1')
     from app.main import create_app
