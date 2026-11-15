@@ -287,8 +287,9 @@ SAMConfiguration + InListPassiveTarget, reading the UID only), `leds.py` (built-
 (uasyncio): sensor every 300 s (5 s bench mode) into a bounded queue
 (e.g. 500 samples) flushed via `/api/readings/batch`, dropped intervals
 recorded; NFC poll → immediate POST with `device_id-boot_id-seq` event IDs and
-retry; cue poll every 0.75 s → apply each new revision once, clear the cue
-if it expires or the server is unreachable. NTP sync on boot; unsynced
+retry; cue poll every 0.75 s → apply the cue whenever its `cue_key` changes (the light can
+change without a revision bump, e.g. when a wrong-tap flash ends). Each successful poll resets the
+`expires_in_s` timer, and the light is cleared only when no poll has succeeded for that long. NTP sync on boot; unsynced
 samples are tagged `uncertain`.
 
 ### Metrics (definitions from the spec, computed from `session_steps`)
