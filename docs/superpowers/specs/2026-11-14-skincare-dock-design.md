@@ -222,7 +222,7 @@ tests/           pytest + FastAPI TestClient, temp DB per test
    `selected`; otherwise `nfc_wrong`, step unchanged. Revision bumps either way
    so the phone sees feedback. No session → legacy behaviour (assign/use mode).
 3. Phone `POST /api/sessions/{id}/steps/{step_id}/{complete|skip}
-   {event_id, revision}` → 409 if revision is stale or step is not current;
+   {event_id, revision}` → 409 if the step is no longer current (taps also bump the revision, so it is not compared);
    duplicate event_id returns the original result. Advances to next step or
    ends the session (outcome `complete` if every required step completed,
    else `partial`).
