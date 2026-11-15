@@ -41,3 +41,31 @@ def query(db_path, sql, args=()):
         return conn.execute(sql, args).fetchall()
     finally:
         conn.close()
+
+
+def make_plan(client, n=3, routine='AM', required=True):
+    """Create n paired bottles (uids 04:00:00:0i, LED i) and a routine using them in order."""
+    made = []
+    for i in range(n):
+        p = client.post('/api/products', json={'name': f'Product {i}', 'category': 'Other'}).json()
+        b = client.post('/api/bottles', json={'product_id': p['id'], 'led_position': i}).json()
+        uid = f'04:00:00:0{i}'
+        client.put(f"/api/bottles/{b['bottle_id']}/tag", json={'uid': uid})
+        made.append({'bottle_id': b['bottle_id'], 'uid': uid, 'name': p['name']})
+    steps = [{'bottle_id': m['bottle_id'], 'required': required} for m in made]
+    assert client.put(f'/api/routines/{routine}', json={'steps': steps}).status_code == 200
+    return made
+
+
+class Clock:
+    """Controllable replacement for app.clock.utcnow (starts Monday 2026-11-16 07:00 UTC)."""
+
+    def __init__(self, monkeypatch):
+        from datetime import datetime, timezone
+        from app import clock
+        self.now = datetime(2026, 11, 16, 7, 0, tzinfo=timezone.utc)
+        monkeypatch.setattr(clock, 'utcnow', lambda: self.now)
+
+    def advance(self, **delta):
+        from datetime import timedelta
+        self.now += timedelta(**delta)
