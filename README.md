@@ -55,6 +55,22 @@ For development without certificates: `.venv\Scripts\python -m uvicorn server:ap
 It polls the LED cue like the ESP32 does and draws the strip as `[ ][*][ ][ ][ ]  guide`.
 Add `--insecure` when pointing it at the HTTPS port.
 
+### ESP32 firmware (`firmware/`, MicroPython 1.29)
+
+Samples the SHT31 every 300 s (`BENCH = True` in `config.py` for 5 s) into a
+500-sample RAM queue and uploads it in batches to `/api/readings/batch` on the
+dock port. Sampling keeps going while Wi-Fi is down. Samples carry
+`device_id-boot_id-seq` IDs, so re-sent batches are deduplicated, and gaps in
+`seq` mark missed intervals. Time comes from NTP: samples taken before the sync
+are back-dated from the tick counter and tagged `uncertain`.
+
+```powershell
+copy firmware\secrets.example.py firmware\secrets.py   # fill in Wi-Fi, key, server
+cd firmware
+..\.venv\Scripts\python -m mpremote connect COM7 cp main.py config.py sht31.py sampleq.py net.py secrets.py :
+..\.venv\Scripts\python -m mpremote connect COM7 reset     # then: ... repl  to watch the log
+```
+
 ### Tests
 
 ```powershell

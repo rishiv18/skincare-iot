@@ -6,7 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 REPO = Path(__file__).resolve().parent.parent
-REAL_DB = REPO / 'skincare_data.db'
+# Frozen copy of the real DB as it was before the v1 migration (the live DB keeps growing).
+REAL_DB = REPO / 'tests' / 'fixtures' / 'skincare_v0.db'
 KEY = 'test-key'
 
 

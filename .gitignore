@@ -3,3 +3,4 @@ __pycache__/
 scripts/daily_commit.log
 .venv/
 certs/
+firmware/secrets.py
