@@ -1,3 +1,4 @@
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -6,6 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 REPO = Path(__file__).resolve().parent.parent
+# Tests use a fixed home, not the developer's git-ignored .home file.
+os.environ['SKINCARE_LAT'], os.environ['SKINCARE_LON'] = '51.5806', '-0.3417'
 # Frozen copy of the real DB as it was before the v1 migration (the live DB keeps growing).
 REAL_DB = REPO / 'tests' / 'fixtures' / 'skincare_v0.db'
 KEY = 'test-key'
@@ -18,6 +21,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv('SKINCARE_API_KEY', KEY)
     monkeypatch.delenv('SKINCARE_DOCK_ONLY', raising=False)
     monkeypatch.delenv('LED_POSITIONS', raising=False)
+    monkeypatch.setenv('SKINCARE_COVERAGE_STEP', '0')   # routine tests without the Apply camera; see test_step_coverage
     return db
 
 
@@ -70,3 +74,17 @@ class Clock:
     def advance(self, **delta):
         from datetime import timedelta
         self.now += timedelta(**delta)
+
+
+@pytest.fixture(autouse=True)
+def no_uv_forecast(monkeypatch):
+    """Tests never call Open-Meteo; an unknown UV index means sunscreen counts as required."""
+    from app import conditions
+    monkeypatch.setattr(conditions, 'uv_index', lambda day, *place: None)
+
+
+@pytest.fixture(autouse=True)
+def no_point_weather(monkeypatch):
+    """Tests never call Open-Meteo for phone positions; tests that need weather patch places.point_weather."""
+    from app import places
+    monkeypatch.setattr(places, 'point_weather', lambda lat, lon, when: None)

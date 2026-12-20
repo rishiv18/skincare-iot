@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coverage tracker</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main class="stage">
+  <section class="mirror" aria-label="Camera">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="overlay" aria-hidden="true"></canvas>
+    <div id="guide" class="guide" role="status" aria-live="polite">
+      <p id="guideStep" class="guide-step"></p>
+      <p id="guideText" class="guide-text">Loading</p>
+      <p id="guideStatus" class="guide-status"><span class="spinner" aria-hidden="true"></span>Starting the camera…</p>
+      <div id="guideActions" class="guide-actions"></div>
+    </div>
+    <p id="hint" class="hint" role="alert"></p>
+    <p id="rec" class="rec" hidden><span class="dot"></span><span id="recTime">0:00</span></p>
+  </section>
+
+  <aside class="panel">
+    <header>
+      <h1>Coverage</h1>
+      <p class="muted">Where your hands spread the product, from the webcam</p>
+    </header>
+
+    <div id="products" class="products" role="group" aria-label="Product being applied"></div>
+
+    <div class="total">
+      <span id="total" class="total-num">0</span><span class="total-unit">%</span>
+      <span id="totalLabel" class="total-label muted">of the areas covered</span>
+    </div>
+
+    <ul id="areas" class="areas"></ul>
+
+    <figure class="chart">
+      <canvas id="chart" aria-label="Coverage over the last minute"></canvas>
+      <figcaption class="muted"><span class="key line"></span>Coverage <span class="key band"></span>Hands on face <span class="axis">last 60 s</span></figcaption>
+    </figure>
+
+    <section id="report" class="report" hidden aria-live="polite">
+      <h2>How it went</h2>
+      <dl id="reportList"></dl>
+    </section>
+
+    <label class="grams">Grams used
+      <input id="gramsIn" type="number" min="0" max="10" step="0.01" inputmode="decimal" placeholder="auto">
+      <span id="gramsSrc" class="muted">read from the dock's scale at Stop</span>
+    </label>
+
+    <details id="history" class="history">
+      <summary>Past sessions of this product</summary>
+      <div id="histModes" class="products" role="group" aria-label="What the face shows">
+        <button type="button" data-mode="missed" aria-pressed="true">Often missed</button>
+        <button type="button" data-mode="dose" aria-pressed="false">Amount per area</button>
+      </div>
+      <canvas id="histFace" aria-label="Your face, coloured by past sessions"></canvas>
+      <p id="histKey" class="muted small"></p>
+      <p id="histText" class="small"></p>
+    </details>
+
+    <div class="controls">
+      <button id="record" class="record" type="button" disabled><span class="rec-icon"></span><span id="recordText">Record</span></button>
+      <button id="reset" class="quiet" type="button" disabled>Reset</button>
+    </div>
+    <p id="saved" class="saved muted" role="status" aria-live="polite"></p>
+    <p id="perf" class="perf muted"></p>
+  </aside>
+</main>
+<script src="face_map.js"></script>
+<script src="coverage.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

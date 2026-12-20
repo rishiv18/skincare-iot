@@ -93,7 +93,7 @@ def test_dock_online_flag(client, clock):
     assert online() is False
     cue(client)
     assert online() is True
-    clock.advance(seconds=6)
+    clock.advance(seconds=16)
     assert online() is False
 
 

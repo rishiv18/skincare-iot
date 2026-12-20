@@ -8,9 +8,7 @@ if (-not (Get-Command mkcert -ErrorAction SilentlyContinue)) {
     Write-Host 'Then open a new terminal and run this script again.'
     exit 1
 }
-$ip = (Get-NetIPAddress -AddressFamily IPv4 |
-       Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' } |
-       Select-Object -First 1).IPAddress
+$ip = & (Join-Path $PSScriptRoot 'lan_ip.ps1')
 New-Item -ItemType Directory -Force (Join-Path $repo 'certs') | Out-Null
 mkcert -install
 mkcert -cert-file (Join-Path $repo 'certs\cert.pem') -key-file (Join-Path $repo 'certs\key.pem') localhost 127.0.0.1 $ip

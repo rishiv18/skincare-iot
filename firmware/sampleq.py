@@ -62,6 +62,18 @@ def make_sample(device_id, boot_id, seq, temperature, humidity, ticks_ms, epoch_
     }
 
 
+def make_weight(device_id, boot_id, seq, raw, grams, ticks_ms, epoch_s=None):
+    """A queued load-cell sample: median HX711 counts over one second, and grams if calibrated."""
+    return {
+        'sample_id': '%s-%s-w%d' % (device_id, boot_id, seq),
+        'seq': seq,
+        'raw': raw,
+        'grams': None if grams is None else round(grams, 2),
+        'ticks': ticks_ms,
+        'epoch': epoch_s,
+    }
+
+
 def to_payload(sample, now_epoch=None, now_ticks=None, ticks_diff=None):
     """Upload form of a sample.
 
@@ -69,7 +81,7 @@ def to_payload(sample, now_epoch=None, now_ticks=None, ticks_diff=None):
     - Sampled before sync, clock synced now: back-dated from the tick counter, 'uncertain'.
     - Clock never synced: no time; the server stamps it on receipt, 'uncertain'.
     """
-    out = {k: sample[k] for k in ('sample_id', 'seq', 'temperature', 'humidity')}
+    out = {k: v for k, v in sample.items() if k not in ('ticks', 'epoch')}
     if sample['epoch'] is not None:
         out['sampled_at'] = iso_utc(sample['epoch'])
         out['time_quality'] = 'synced'

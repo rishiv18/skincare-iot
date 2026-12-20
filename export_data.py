@@ -1,38 +1,17 @@
+"""Export the coursework dataset to dataset/ (committed with the repo):
+    dock_readings.csv     every SHT31 sample from the dock (30 s)
+    weather_readings.csv  every Open-Meteo outdoor poll at home (15 min)
+    locations.csv         the phone's positions (rounded to ~1 km) with the weather there
+    combined_15min.csv    both on one 15-minute grid, ready for analysis
+Run: .venv\\Scripts\\python.exe export_data.py
+"""
+from pathlib import Path
 
-import sqlite3
-import csv
-from datetime import datetime
+from app import dataset
+from app.config import get_settings
 
-DB_FILE = "skincare_data.db"
-CSV_FILE = "skincare_dataset.csv"
-
-with sqlite3.connect(DB_FILE) as conn:
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT
-            id,
-            timestamp,
-            device_id,
-            temperature,
-            humidity
-        FROM readings
-        ORDER BY timestamp ASC
-    """)
-
-    rows = cursor.fetchall()
-
-with open(CSV_FILE, "w", newline="", encoding="utf-8") as file:
-    writer = csv.writer(file)
-
-    writer.writerow([
-        "id",
-        "timestamp_utc",
-        "device_id",
-        "temperature_c",
-        "relative_humidity_percent"
-    ])
-
-    writer.writerows(rows)
-
-print(f"Exported {len(rows)} readings to {CSV_FILE}")
+if __name__ == '__main__':
+    out = Path(__file__).resolve().parent / 'dataset'
+    for name, n in dataset.export(get_settings().db_path, out).items():
+        print(f'{name:<22} {n:>7} rows')
+    print(f'Written to {out}')

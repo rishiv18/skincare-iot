@@ -3,8 +3,9 @@ import sqlite3
 from app import clock
 
 BOTTLE_SQL = '''
-SELECT b.id AS bottle_id, b.product_id, p.name, p.brand, p.category, p.variant, p.size,
-       b.led_position, b.status, b.opened_on, b.labelled_date, t.tag_uid
+SELECT b.id AS bottle_id, b.product_id, p.name, p.brand, p.category, p.variant, p.size, p.image_url, p.dose_note,
+       p.ingredients, p.period_after_opening, p.store_min_c, p.store_max_c, p.application, p.area,
+       b.led_position, b.status, b.opened_on, b.labelled_date, b.expiry_date, t.tag_uid
 FROM bottles b JOIN products p ON p.id = b.product_id
 LEFT JOIN tag_pairings t ON t.bottle_id = b.id AND t.unpaired_at IS NULL
 '''

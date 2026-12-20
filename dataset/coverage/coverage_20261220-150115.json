@@ -1,0 +1,20 @@
+{
+  "started": "20261220-150115",
+  "rows": 564,
+  "duration_s": 53.569,
+  "total": 62.79,
+  "pct": {
+    "forehead": 0,
+    "left_cheek": 87.5,
+    "right_cheek": 87.5,
+    "nose": 46.43,
+    "chin": 92.5
+  },
+  "dwell_s": {
+    "forehead": 0,
+    "left_cheek": 7.93,
+    "right_cheek": 8.18,
+    "nose": 3.33,
+    "chin": 4.3
+  }
+}

@@ -34,6 +34,11 @@ def test_dock_only_blocks_ui_routes(env, monkeypatch):
         assert c.get('/api/health/auth').status_code == 403
         assert c.get('/').status_code == 403
         assert c.get('/api/dock/cue', params={'device_id': 'd1'}).status_code == 200
+        # the iPhone location automation uses the dock port over Tailscale
+        assert c.post('/api/locations', json={'latitude': 51.5, 'longitude': -0.3}).status_code == 200
+        assert c.get('/api/locations').status_code == 200
+        assert c.post('/api/scale/report', json={'kind': 'auto_zero', 'ok': True}).status_code == 200
+        assert c.post('/api/scale/zero').status_code == 403       # requests come from the app port only
 
 
 def test_index_still_served(client):

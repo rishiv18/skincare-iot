@@ -26,7 +26,7 @@ class PlanIn(BaseModel):
 
 @router.get('/api/routines/{routine}')
 def get_plan(routine: Routine, conn=Depends(get_conn)):
-    return plans.plan_view(conn, routine)
+    return {**plans.plan_view(conn, routine), 'mode': plans.routine_mode(conn, routine)}
 
 
 @router.put('/api/routines/{routine}')
@@ -45,14 +45,30 @@ def put_plan(routine: Routine, plan: PlanIn, conn=Depends(get_conn)):
                          'VALUES (?,?,?,?,?,?)', (routine, position, s.bottle_id, int(s.required), s.days,
                                                   s.timer_seconds))
         write_plan_version(conn, routine, clock.iso(clock.utcnow()))
+        plans.set_mode(conn, routine, 'manual')          # saving your own plan means you want to use it
     return plans.plan_view(conn, routine)
 
 
 @router.get('/api/today')
 def today(request: Request, conn=Depends(get_conn)):
+    """Today's morning and evening routines: chosen automatically (with reasons) or from the saved plan."""
     day = plans.local_today(request.app.state.settings)
     out = {'local_date': day.isoformat()}
     for routine in ('AM', 'PM'):
-        out[routine] = [{**s, 'required': bool(s['required']), 'bottle': bottle_view(conn, s['bottle_id'])}
-                        for s in plans.due_steps(conn, routine, day)]
+        p = plans.planned(conn, routine, day)
+        out['conditions'] = p['conditions']
+        out[routine] = [{**s, 'required': bool(s['required'])} for s in p['steps']]
+        out[f'{routine}_mode'] = p['mode']
+        out[f'{routine}_left_out'] = p['left_out']
     return out
+
+
+class ModeIn(BaseModel):
+    mode: Literal['auto', 'manual']
+
+
+@router.put('/api/routines/{routine}/mode')
+def put_mode(routine: Routine, body: ModeIn, conn=Depends(get_conn)):
+    with transaction(conn):
+        plans.set_mode(conn, routine, body.mode)
+    return {'routine': routine, 'mode': body.mode}

@@ -17,7 +17,7 @@ def test_migrates_real_db(real_db_copy):
     assert count(real_db_copy, 'bottles') == 4
     assert query(real_db_copy, 'SELECT COUNT(*) FROM tag_pairings WHERE unpaired_at IS NULL')[0][0] == 4
     assert count(real_db_copy, 'scans') == 29
-    assert query(real_db_copy, 'PRAGMA user_version')[0][0] == 1
+    assert query(real_db_copy, 'PRAGMA user_version')[0][0] == 8
     assert Path(str(real_db_copy) + '.backup-v0').exists()
     r = query(real_db_copy, 'SELECT * FROM readings ORDER BY id LIMIT 1')[0]
     assert r['sampled_at'] == r['timestamp'] == r['received_at']
@@ -59,9 +59,9 @@ def test_init_is_idempotent(real_db_copy):
 def test_fresh_db(tmp_path):
     db = tmp_path / 'new.db'
     init_db(str(db))
-    assert query(db, 'PRAGMA user_version')[0][0] == 1
+    assert query(db, 'PRAGMA user_version')[0][0] == 8
     for t in ['products', 'bottles', 'tag_pairings', 'routine_steps', 'plan_versions',
-              'sessions', 'session_steps', 'events', 'devices', 'readings']:
+              'sessions', 'session_steps', 'events', 'devices', 'readings', 'weights', 'usage_events']:
         assert count(db, t) == 0
     assert not Path(str(db) + '.backup-v0').exists()
 
@@ -104,3 +104,34 @@ def test_concurrent_first_start_migrates_once(real_db_copy):
         t.join()
     assert errors == []
     assert count(real_db_copy, 'products') == 4
+
+
+def test_v1_db_upgrades_to_v2_without_touching_data(real_db_copy):
+    init_db(str(real_db_copy))
+    conn = sqlite3.connect(real_db_copy)
+    conn.execute('DROP TABLE weights')
+    conn.execute('DROP TABLE usage_events')
+    conn.execute('PRAGMA user_version=1')
+    conn.close()
+    init_db(str(real_db_copy))
+    assert query(real_db_copy, 'PRAGMA user_version')[0][0] == 8
+    assert count(real_db_copy, 'weights') == 0
+    assert count(real_db_copy, 'readings') == 281
+    assert Path(str(real_db_copy) + '.backup-v1').exists()
+
+
+def test_v3_database_gains_routine_columns(tmp_path):
+    from app.db import init_db
+    db = tmp_path / 'v3.db'
+    init_db(str(db))
+    conn = sqlite3.connect(db)
+    conn.execute('PRAGMA user_version=3')
+    conn.commit()
+    conn.close()
+    init_db(str(db))
+    cols = {r[1] for r in query(db, 'PRAGMA table_info(session_steps)')}
+    assert {'target_g', 'applied_at', 'wait_until', 'used_g'} <= cols
+    assert {'time_of_day', 'leave_on_s', 'store_max_c', 'application', 'area'} <=         {r[1] for r in query(db, 'PRAGMA table_info(products)')}
+    assert 'expiry_date' in {r[1] for r in query(db, 'PRAGMA table_info(bottles)')}
+    assert query(db, "SELECT name FROM sqlite_master WHERE name='routine_modes'")
+    assert query(db, 'PRAGMA user_version')[0][0] == 8

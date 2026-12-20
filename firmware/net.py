@@ -22,6 +22,11 @@ def begin_connect():
     """Start (or restart) a connection attempt without waiting for it."""
     wlan.active(True)
     try:
+        # Modem sleep makes the ESP32 miss packets (~300 ms pings, timed-out HTTP). The dock is mains powered.
+        wlan.config(pm=wlan.PM_NONE)
+    except (AttributeError, ValueError, OSError):
+        pass
+    try:
         wlan.disconnect()
     except OSError:
         pass

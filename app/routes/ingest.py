@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from app import clock
 from app.auth import require_key
-from app.db import transaction
+from app.db import transaction, mark_seen
 from app.deps import get_conn
 
 router = APIRouter(dependencies=[Depends(require_key)])
@@ -56,4 +56,5 @@ def add_batch(b: Batch, conn=Depends(get_conn)):
             cur = conn.execute(INSERT, (now, b.device_id, s.temperature, s.humidity, s.sample_id, s.seq,
                                         s.sampled_at or now, now, quality))
             saved += cur.rowcount
+        mark_seen(conn, b.device_id, now)
     return {'saved': saved, 'duplicates': len(b.samples) - saved}

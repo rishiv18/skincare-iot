@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import clock
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 8
 
 CATEGORY_RANK = {'Cleanser': 0, 'Toner': 1, 'Serum': 2, 'Moisturiser': 3, 'Sunscreen': 4, 'Other': 5}
 
@@ -60,11 +60,107 @@ CREATE TABLE devices (device_id TEXT PRIMARY KEY, last_seen TEXT NOT NULL, last_
 '''
 
 
+# v2: load cell. `weights` is the 1 Hz weight series (raw HX711 counts kept so it can be recalibrated);
+# `usage_events` are lift -> return pairs found on the dock, with the grams used.
+SCHEMA_V2 = '''
+CREATE TABLE IF NOT EXISTS weights (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL, sample_id TEXT UNIQUE NOT NULL,
+  seq INTEGER, sampled_at TEXT NOT NULL, received_at TEXT NOT NULL, time_quality TEXT NOT NULL,
+  raw INTEGER NOT NULL, grams REAL);
+CREATE INDEX IF NOT EXISTS weights_time ON weights(sampled_at);
+CREATE TABLE IF NOT EXISTS usage_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL, device_id TEXT NOT NULL,
+  lifted_at TEXT NOT NULL, returned_at TEXT NOT NULL, off_s REAL, before_g REAL NOT NULL,
+  after_g REAL NOT NULL, used_g REAL NOT NULL, time_quality TEXT NOT NULL, received_at TEXT NOT NULL)
+'''
+
+# v3: product details filled in from a barcode lookup (all optional, user-editable).
+PRODUCT_COLUMNS_V3 = [('ingredients', 'TEXT'), ('image_url', 'TEXT'), ('dose_g', 'REAL'), ('dose_note', 'TEXT'),
+                      ('period_after_opening', 'TEXT')]
+
+
+# v4: automatic routines, weigh-station dosing, leave-on timers, adherence and post-routine feedback.
+PRODUCT_COLUMNS_V4 = [('time_of_day', 'TEXT'),        # None = decide from the product, else 'AM', 'PM' or 'both'
+                      ('leave_on_s', 'INTEGER')]      # None = decide from the product, else seconds to wait
+STEP_COLUMNS_V4 = [('target_g', 'REAL'), ('reason', 'TEXT'), ('applied_at', 'TEXT'), ('wait_until', 'TEXT'),
+                   ('wait_skipped', 'INTEGER'), ('used_g', 'REAL'), ('start_g', 'REAL'), ('auto_applied', 'INTEGER')]
+PRODUCT_COLUMNS_V5 = [('store_min_c', 'REAL'), ('store_max_c', 'REAL'),   # safe storage range; None = default
+                      ('application', 'TEXT'),                          # 'leave_on' | 'rinse_off'; None = decide
+                      ('area', 'TEXT')]                                 # 'face' | 'eye' | 'spot'; None = decide
+BOTTLE_COLUMNS_V5 = [('expiry_date', 'TEXT')]                           # printed on the pack (YYYY-MM-DD)
+SESSION_COLUMNS_V4 = [('adherence', 'TEXT'), ('context', 'TEXT'), ('skin_feel', 'INTEGER'), ('confidence', 'INTEGER'),
+                      ('feedback_note', 'TEXT'), ('feedback_at', 'TEXT')]
+SCHEMA_V4 = '''
+CREATE TABLE IF NOT EXISTS routine_modes (
+  routine TEXT PRIMARY KEY CHECK (routine IN ('AM','PM')),
+  mode TEXT NOT NULL CHECK (mode IN ('auto','manual')))
+'''
+
+SCHEMA_V6 = '''
+CREATE TABLE IF NOT EXISTS locations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  recorded_at TEXT NOT NULL,          -- when the phone was there (UTC)
+  received_at TEXT NOT NULL,
+  latitude REAL NOT NULL,
+  longitude REAL NOT NULL,
+  accuracy_m REAL,
+  km_from_home REAL,
+  source TEXT,
+  temperature_c REAL,                 -- Open-Meteo at that place and hour, NULL until fetched
+  humidity_percent REAL,
+  uv_index REAL,
+  weather_time TEXT);
+CREATE INDEX IF NOT EXISTS locations_time ON locations(recorded_at)
+'''
+
+# Scale zero/calibration: requests from the app (zero, span) and the dock's automatic zero moves (auto_zero).
+# v8: hand-on-face coverage per routine step, from the phone's Apply camera (app/coverage_data.py)
+SCHEMA_V8 = '''
+CREATE TABLE IF NOT EXISTS step_coverage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT UNIQUE NOT NULL,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  step_id INTEGER NOT NULL REFERENCES session_steps(id),
+  bottle_id INTEGER,
+  product_type TEXT NOT NULL,         -- coverage product type: target and keep-off zones
+  tracked INTEGER NOT NULL,           -- 0: applied without the camera (denied, unavailable or skipped)
+  started_at TEXT, ended_at TEXT NOT NULL, duration_s REAL,
+  touches TEXT,                       -- JSON: contact frames per face-map point (raw, ~2 KB)
+  report TEXT,                        -- JSON: coverage %, missed areas, evenness, balance, speed, faults
+  grams REAL,                         -- the step's grams from the scale, if measured
+  dose TEXT,                          -- JSON: mg/cm² overall and per area (server)
+  method TEXT NOT NULL,               -- JSON: tracking thresholds, face-map and dose versions
+  received_at TEXT NOT NULL)
+'''
+
+SCHEMA_V7 = '''
+CREATE TABLE IF NOT EXISTS scale_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,                 -- zero, span or auto_zero
+  grams REAL,                         -- the known mass, for span
+  requested_at TEXT,                  -- app requests only
+  sent_at TEXT,                       -- first handed to the dock
+  done_at TEXT,
+  ok INTEGER,
+  message TEXT,
+  device_id TEXT,
+  raw_offset INTEGER,
+  counts_per_g REAL,
+  shift_g REAL)
+'''
+
+
 def normalize_uid(uid: str) -> str:
     compact = uid.replace(':', '').replace(' ', '').replace('-', '').upper()
     if not re.fullmatch(r'(?:[0-9A-F]{2}){4,10}', compact):
         raise ValueError('Invalid tag UID')
     return ':'.join(compact[i:i + 2] for i in range(0, len(compact), 2))
+
+
+def mark_seen(conn, device_id: str, now: str) -> None:
+    """The dock sent something: it is online (used by the "Dock offline" badge)."""
+    conn.execute('INSERT INTO devices(device_id, last_seen) VALUES (?,?) '
+                 'ON CONFLICT(device_id) DO UPDATE SET last_seen=excluded.last_seen', (device_id, now))
 
 
 def connect(path: str) -> sqlite3.Connection:
@@ -168,7 +264,27 @@ def init_db(path: str, led_positions: int = 5) -> None:
             # another process may have migrated while we waited for the write lock
             if conn.execute('PRAGMA user_version').fetchone()[0] >= SCHEMA_VERSION:
                 return
-            _migrate_v0_to_v1(conn, led_positions)
+            current = conn.execute('PRAGMA user_version').fetchone()[0]
+            if current < 1:
+                _migrate_v0_to_v1(conn, led_positions)
+            for statement in SCHEMA_V2.split(';'):
+                if statement.strip():
+                    conn.execute(statement)
+            for col, decl in PRODUCT_COLUMNS_V3:
+                if col not in _columns(conn, 'products'):
+                    conn.execute(f'ALTER TABLE products ADD COLUMN {col} {decl}')
+            for table, cols in (('products', PRODUCT_COLUMNS_V4), ('session_steps', STEP_COLUMNS_V4),
+                                ('sessions', SESSION_COLUMNS_V4), ('products', PRODUCT_COLUMNS_V5),
+                                ('bottles', BOTTLE_COLUMNS_V5)):
+                for col, decl in cols:
+                    if col not in _columns(conn, table):
+                        conn.execute(f'ALTER TABLE {table} ADD COLUMN {col} {decl}')
+            conn.execute(SCHEMA_V4)
+            for statement in SCHEMA_V6.split(';'):
+                if statement.strip():
+                    conn.execute(statement)
+            conn.execute(SCHEMA_V7)
+            conn.execute(SCHEMA_V8)
             conn.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
     finally:
         conn.close()
