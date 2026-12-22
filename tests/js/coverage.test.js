@@ -234,4 +234,33 @@ assert.strictEqual(rep.touches.length, M.samples.length);
 assert.deepStrictEqual(rep.target.sort(), PRODUCTS.serum.target.slice().sort());
 assert.strictEqual(rep.min_frames, 3);
 
+// thumbs-up: a sideways fist with the thumb straight up (image coordinates, y down)
+const { isThumbsUp } = require('../../coverage/coverage.js');
+const P = (x, y) => ({ x, y, z: 0 });
+const thumbsUp = [P(0.40, 0.75), P(0.44, 0.68), P(0.46, 0.60), P(0.47, 0.53), P(0.48, 0.47),   // wrist, thumb 1-4
+  P(0.50, 0.62), P(0.56, 0.62), P(0.52, 0.65), P(0.46, 0.64),                                  // index: knuckle..tip, curled
+  P(0.52, 0.67), P(0.57, 0.67), P(0.53, 0.70), P(0.47, 0.69),
+  P(0.52, 0.72), P(0.56, 0.72), P(0.52, 0.75), P(0.47, 0.74),
+  P(0.50, 0.77), P(0.54, 0.77), P(0.50, 0.79), P(0.46, 0.78)];
+assert.ok(isThumbsUp(thumbsUp));
+// thumbs down (mirror vertically) and an open hand (fingers up, tips above the thumb) are not
+assert.ok(!isThumbsUp(thumbsUp.map((p) => P(p.x, 1.5 - p.y))));
+const open = thumbsUp.map((p, i) => (i > 4 && i % 4 === 0 ? P(p.x, 0.30) : p));
+assert.ok(!isThumbsUp(open));
+// a fist with the thumb tucked in front of the fingers
+assert.ok(!isThumbsUp(thumbsUp.map((p, i) => (i >= 2 && i <= 4 ? P(0.50, 0.66) : p))));
+assert.ok(!isThumbsUp(null) && !isThumbsUp([]));
+// a portrait phone camera (9:16): MediaPipe's x is a share of the width, y of the height, so the same hand's
+// sideways fist looks ~1.8x wider than it is. Seen through that frame it must still count, given the aspect.
+const ASPECT = 9 / 16;
+const portrait = thumbsUp.map((p) => P(0.5 + (p.x - 0.5) / ASPECT, p.y));
+assert.ok(isThumbsUp(portrait, ASPECT), 'thumbs-up seen by a portrait camera');
+assert.ok(!isThumbsUp(portrait.map((p) => P(p.x, 1.5 - p.y)), ASPECT), 'thumbs-down seen by a portrait camera');
+// a real thumbs-up from the user's test video (2026-12-21 16:51, portrait 576x1280): missed before the aspect fix
+const real = [[0.9644, 0.6384], [0.9127, 0.58], [0.8242, 0.5261], [0.7461, 0.4836], [0.7322, 0.4435], [0.7207, 0.513],
+  [0.539, 0.5275], [0.572, 0.5551], [0.6294, 0.5596], [0.7132, 0.5495], [0.5343, 0.5805], [0.5912, 0.6011], [0.6525, 0.5951],
+  [0.7141, 0.5916], [0.5551, 0.6206], [0.6183, 0.6352], [0.6785, 0.627], [0.7237, 0.6361], [0.5907, 0.6552],
+  [0.6387, 0.6635], [0.6901, 0.657]].map(([x, y]) => P(x, y));
+assert.ok(isThumbsUp(real, 576 / 1280), 'real portrait thumbs-up');
+
 console.log('coverage tests passed');

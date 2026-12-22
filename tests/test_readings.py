@@ -24,8 +24,8 @@ def test_legacy_reading_requires_key(client):
 
 def test_batch_dedupes(client, env):
     body = {'device_id': 'dev1', 'samples': [sample(i) for i in range(3)]}
-    assert client.post('/api/readings/batch', json=body).json() == {'saved': 3, 'duplicates': 0}
-    assert client.post('/api/readings/batch', json=body).json() == {'saved': 0, 'duplicates': 3}
+    assert {k: v for k, v in (client.post('/api/readings/batch', json=body).json()).items() if k != 'power'} == {'saved': 3, 'duplicates': 0}
+    assert {k: v for k, v in (client.post('/api/readings/batch', json=body).json()).items() if k != 'power'} == {'saved': 0, 'duplicates': 3}
     rows = query(env, 'SELECT * FROM readings ORDER BY seq')
     assert len(rows) == 3
     assert rows[0]['sampled_at'] == '2026-11-14T10:00:00+00:00'

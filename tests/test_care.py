@@ -45,3 +45,10 @@ def test_application_defaults():
     a = care.application({'name': 'Advanced Génifique Yeux', 'category': 'Serum'})
     assert a['kind'] == 'leave_on' and a['area'] == 'eye'
     assert care.application({'name': 'Lotion', 'application': 'rinse_off'})['kind'] == 'rinse_off'
+
+
+def test_spot_fading_cleanser_is_a_whole_face_product():
+    from app.care import application
+    assert application({'name': 'Bright Reveal Spot Fading Serum-In-Cleanser', 'category': 'Cleanser'})['area'] == 'face'
+    assert application({'name': 'Dark Spot Corrector', 'category': 'Serum'})['area'] == 'face'
+    assert application({'name': 'Blemish Spot Gel', 'category': 'Treatment'})['area'] == 'spot'

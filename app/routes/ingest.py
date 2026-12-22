@@ -1,9 +1,9 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from app import clock
+from app import clock, power
 from app.auth import require_key
 from app.db import transaction, mark_seen
 from app.deps import get_conn
@@ -32,6 +32,7 @@ class Sample(BaseModel):
 class Batch(BaseModel):
     device_id: str = Field(min_length=1, max_length=100)
     samples: list[Sample] = Field(min_length=1, max_length=500)
+    power: Literal['on', 'standby'] | None = None      # the mode the dock is in
 
 
 INSERT = ('INSERT OR IGNORE INTO readings(timestamp, device_id, temperature, humidity, sample_id, seq, '
@@ -47,7 +48,7 @@ def add_reading(r: Reading, conn=Depends(get_conn)):
 
 
 @router.post('/api/readings/batch')
-def add_batch(b: Batch, conn=Depends(get_conn)):
+def add_batch(b: Batch, request: Request, conn=Depends(get_conn)):
     now = clock.iso(clock.utcnow())
     saved = 0
     with transaction(conn):
@@ -57,4 +58,7 @@ def add_batch(b: Batch, conn=Depends(get_conn)):
                                         s.sampled_at or now, now, quality))
             saved += cur.rowcount
         mark_seen(conn, b.device_id, now)
-    return {'saved': saved, 'duplicates': len(b.samples) - saved}
+        power.note_dock(conn, b.device_id, b.power)
+    # the dock's power mode travels back in the reply (every 30 s even in standby)
+    return {'saved': saved, 'duplicates': len(b.samples) - saved,
+            'power': power.desired(conn, request.app.state.settings)[0]}

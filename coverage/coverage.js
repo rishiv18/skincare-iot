@@ -275,7 +275,25 @@
     }
   }
 
-  const api = { CoverageTracker, PRODUCTS, COVERAGE_VERSION: VERSION, ZONES, NAMES, LABELS, FINGERTIPS, PALM, THUMB, samplePoints, handMetrics,
+  /* A thumbs-up (to move the routine on without touching the phone): one hand in a fist with the thumb pointing
+     up. From MediaPipe's 21 hand points (image coordinates, y down): the thumb is straight and points up, its tip is
+     the highest point of the hand, and at least three fingers are curled (tip close to its knuckle).
+     aspect = frame width / height. MediaPipe's x is a share of the width and y of the height, so on a portrait
+     camera (aspect ~0.45-0.56) an unscaled sideways fist looks about twice as wide as it is and the thumb too short:
+     the points are put back in proportion first. */
+  function isThumbsUp(raw, aspect = 1) {
+    if (!raw || raw.length < 21) return false;
+    const h = raw.map((p) => ({ x: p.x * aspect, y: p.y }));
+    const d = (a, b) => Math.hypot(h[a].x - h[b].x, h[a].y - h[b].y);
+    const size = d(0, 9);                                         // wrist to middle knuckle
+    if (!size) return false;
+    const thumbUp = h[4].y < h[3].y && h[3].y < h[2].y && h[2].y - h[4].y > 0.55 * size;
+    const highest = h.every((p, i) => i <= 4 || p.y > h[4].y + 0.2 * size);
+    const curled = [[8, 5], [12, 9], [16, 13], [20, 17]].filter(([tip, mcp]) => d(tip, mcp) < 0.7 * size).length;
+    return thumbUp && highest && curled >= 3;
+  }
+
+  const api = { isThumbsUp, CoverageTracker, PRODUCTS, COVERAGE_VERSION: VERSION, ZONES, NAMES, LABELS, FINGERTIPS, PALM, THUMB, samplePoints, handMetrics,
     faceWidth, FACE_MAP: MAP };
   Object.assign(root, api);
   if (typeof module !== 'undefined') module.exports = api;

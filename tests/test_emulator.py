@@ -52,7 +52,7 @@ def test_emulator_tap_echoes_session(client, clock):
 
 def test_emulator_sends_reading(client, clock, env):
     dock = DockEmulator('http://test', 'test-key', transport=transport_for(client))
-    assert dock.send_reading(21.0, 55.0) == {'saved': 1, 'duplicates': 0}
+    assert {k: v for k, v in (dock.send_reading(21.0, 55.0)).items() if k != 'power'} == {'saved': 1, 'duplicates': 0}
 
 
 def test_render_strip():

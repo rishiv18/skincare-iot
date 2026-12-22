@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import clock
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 10
 
 CATEGORY_RANK = {'Cleanser': 0, 'Toner': 1, 'Serum': 2, 'Moisturiser': 3, 'Sunscreen': 4, 'Other': 5}
 
@@ -115,6 +115,24 @@ CREATE INDEX IF NOT EXISTS locations_time ON locations(recorded_at)
 
 # Scale zero/calibration: requests from the app (zero, span) and the dock's automatic zero moves (auto_zero).
 # v8: hand-on-face coverage per routine step, from the phone's Apply camera (app/coverage_data.py)
+# v9: dock power mode (on/standby) reported by the dock; small key-value store (power setting, app last seen)
+SCHEMA_V9 = 'CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT NOT NULL)'
+
+# v10: before/after face photos taken by the routine's front camera (files in face_photos/, never exported)
+SCHEMA_V10 = '''
+CREATE TABLE IF NOT EXISTS face_photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  kind TEXT NOT NULL CHECK(kind IN ('before','after')),
+  local_date TEXT NOT NULL,
+  routine TEXT NOT NULL,
+  taken_at TEXT NOT NULL,
+  file TEXT NOT NULL,
+  width INTEGER, height INTEGER,
+  quality TEXT,
+  UNIQUE(session_id, kind)
+)'''
+
 SCHEMA_V8 = '''
 CREATE TABLE IF NOT EXISTS step_coverage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -285,6 +303,10 @@ def init_db(path: str, led_positions: int = 5) -> None:
                     conn.execute(statement)
             conn.execute(SCHEMA_V7)
             conn.execute(SCHEMA_V8)
+            conn.execute(SCHEMA_V9)
+            if 'power' not in _columns(conn, 'devices'):
+                conn.execute('ALTER TABLE devices ADD COLUMN power TEXT')
+            conn.execute(SCHEMA_V10)
             conn.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
     finally:
         conn.close()

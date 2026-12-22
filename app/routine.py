@@ -3,7 +3,7 @@ import json
 import uuid
 from datetime import timedelta
 
-from app import adherence, care, clock, conditions, coverage_data, plans, station
+from app import adherence, care, clock, conditions, coverage_data, plans, recommend, station
 from app.catalogue import bottle_view, resolve_tag
 from app.config import Settings
 from app.db import transaction
@@ -46,6 +46,29 @@ def _last_tap(conn, session_id):
             'bottle': bottle_view(conn, e['bottle_id']) if e['bottle_id'] else None}
 
 
+def step_tag(conn, step) -> dict:
+    """This step's NFC check: does its bottle have a tag, and what did the reader last see during the step.
+    result: 'match' (its own tag), 'wrong' (another bottle's: bottle says which), 'unknown' (an unpaired tag)
+    or None (nothing read yet). matched_at: when its own tag was first read."""
+    paired = conn.execute('SELECT 1 FROM tag_pairings WHERE bottle_id=? AND unpaired_at IS NULL',
+                          (step['bottle_id'],)).fetchone() is not None
+    taps = conn.execute("SELECT * FROM events WHERE step_id=? AND accepted=1 AND type IN ('nfc_select','nfc_wrong') "
+                        'ORDER BY id', (step['id'],)).fetchall()
+    first = next((e for e in taps if e['type'] == 'nfc_select'), None)
+    last = taps[-1] if taps else None
+    result = None if not last else 'unknown' if last['reason'] == 'unknown_tag' else TAP_RESULTS[last['type']]
+    return {'paired': paired, 'result': result, 'matched_at': first['received_at'] if first else None,
+            'bottle': bottle_view(conn, last['bottle_id']) if result == 'wrong' and last['bottle_id'] else None}
+
+
+def step_live(conn, step, tag=None) -> dict:
+    """The weigh-station reading for this step (see station.live)."""
+    if not step['started_at']:
+        return {}
+    tag = tag or step_tag(conn, step)
+    return station.live(conn, step['started_at'], first=step['position'] == 0, tagged=tag['matched_at'] is not None)
+
+
 def _json(text):
     return json.loads(text) if text else None
 
@@ -65,14 +88,18 @@ def state_of(conn, session, settings=None) -> dict:
     current = None
     if session['outcome'] == 'in_progress' and session['current_index'] < len(steps):
         s = steps[session['current_index']]
+        tag = step_tag(conn, s)
         current = {'step_id': s['id'], 'position': s['position'], 'required': bool(s['required']),
                    'timer_seconds': s['timer_seconds'], 'status': s['status'], 'started_at': s['started_at'],
                    'selected': s['selected_at'] is not None, 'bottle': names[s['bottle_id']],
                    'target_g': s['target_g'], 'reason': s['reason'], 'applied_at': s['applied_at'],
                    'application': care.application(names[s['bottle_id']]),
+                   'skin': recommend.skin_state(names[s['bottle_id']]),
                    'wait_until': s['wait_until'], 'used_g': s['used_g'], 'auto_applied': bool(s['auto_applied']),
                    # live weigh-station reading until the product is applied
-                   'live': station.live(conn, s['started_at']) if s['started_at'] and not s['applied_at'] else None,
+                   'live': step_live(conn, s, tag) if s['started_at'] and not s['applied_at'] else None,
+                   # NFC: the bottle on the pad is this step's (a dose only counts by itself once it is)
+                   'tag': tag,
                    # Apply camera stage (after dispensing, before the absorb wait)
                    'coverage': _coverage_state(conn, s, names[s['bottle_id']], settings)}
     return {
@@ -86,7 +113,9 @@ def state_of(conn, session, settings=None) -> dict:
         'steps': [{'step_id': s['id'], 'position': s['position'], 'name': names[s['bottle_id']]['name'],
                    'status': s['status'], 'required': bool(s['required']), 'target_g': s['target_g'],
                    'used_g': s['used_g'], 'timer_seconds': s['timer_seconds'],
-                   'wait_skipped': bool(s['wait_skipped'])} for s in steps],
+                   'wait_skipped': bool(s['wait_skipped']),
+                   'rinse_off': care.application(names[s['bottle_id']])['kind'] == 'rinse_off',
+                   'skin': recommend.skin_state(names[s['bottle_id']])['state']} for s in steps],
     }
 
 
@@ -109,8 +138,8 @@ def expire_stale(conn, settings: Settings) -> None:
 
 
 def dock_online(conn, settings: Settings) -> bool:
-    cutoff = clock.iso(clock.utcnow() - timedelta(seconds=settings.dock_offline_s))
-    return conn.execute('SELECT 1 FROM devices WHERE last_seen >= ?', (cutoff,)).fetchone() is not None
+    from app import power
+    return power.online(conn, settings)
 
 
 def _record(conn, event_id, type_, *, accepted=1, response=None, **fields) -> None:
@@ -193,7 +222,7 @@ def resolve_step(conn, settings: Settings, session_id: str, step_id: int, action
         now = _now()
         if action == 'complete':
             if current['applied_at'] is None:          # "Done" without "Applied": take the scale reading now
-                live = station.live(conn, current['started_at']) if current['started_at'] else {}
+                live = step_live(conn, current)
                 if live.get('dispensed_g'):
                     conn.execute('UPDATE session_steps SET used_g=?, start_g=? WHERE id=?',
                                  (live['dispensed_g'], live.get('start_g'), step_id))
@@ -241,7 +270,7 @@ def apply(conn, settings: Settings, session_id: str, step_id: int, event_id: str
             raise Conflict(state_of(conn, session, settings))
         camera = settings.coverage_step and coverage_data.product_type(bottle_view(conn, current['bottle_id']))
         if current['applied_at'] is None:
-            live = station.live(conn, current['started_at']) if current['started_at'] else {}
+            live = step_live(conn, current)
             now = clock.utcnow()
             # a camera step starts its absorb wait when the Apply camera is done (record_coverage)
             wait = None if camera else current['timer_seconds']
@@ -324,7 +353,8 @@ def record_coverage(conn, settings: Settings, session_id: str, step_id: int, bod
 
 def auto_apply(conn, settings: Settings) -> None:
     """Called whenever new weights arrive or the phone polls: if the current step's bottle has just been put
-    back on the pad after dispensing, mark the product as applied."""
+    back on the pad after dispensing, mark the product as applied. A bottle with an NFC tag must have been
+    recognised by it first; otherwise the phone asks, and "Use it anyway" (or a thumbs-up) applies by hand."""
     session = _in_progress(conn)
     if not session:
         return
@@ -334,7 +364,10 @@ def auto_apply(conn, settings: Settings) -> None:
     s = steps[session['current_index']]
     if s['applied_at'] or not s['started_at']:
         return
-    if station.live(conn, s['started_at']).get('returned'):
+    tag = step_tag(conn, s)
+    if tag['paired'] and tag['result'] != 'match':
+        return          # not known to be the right bottle: the phone asks (wrong tag / tag not read / use anyway)
+    if step_live(conn, s, tag).get('returned'):
         try:
             apply(conn, settings, session['id'], s['id'], f'auto-apply-{s["id"]}', auto=True)
         except Conflict:

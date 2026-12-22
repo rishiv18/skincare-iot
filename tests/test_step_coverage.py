@@ -145,3 +145,18 @@ def test_tracker_files_are_served_and_nothing_else(cam):
         assert cam.get(f'/coverage-lib/{path}').status_code == 200
     for path in ('serve.py', 'app.js', '../app/config.py', 'vendor/../serve.py', 'index.html'):
         assert cam.get(f'/coverage-lib/{path}').status_code == 404
+
+
+def test_steps_say_which_are_rinse_off(cam, clock):
+    shelf(cam)
+    s = cam.post('/api/sessions', json={'routine': 'AM', 'event_id': eid()}).json()['session']
+    assert [st['rinse_off'] for st in s['steps']] == [True, False]
+
+
+def test_phone_errors_are_logged(cam):
+    from pathlib import Path
+    r = cam.post('/api/client-log', json={'message': 'guide: camera refused: NotAllowedError', 'page': 'routine'})
+    assert r.status_code == 200
+    log = Path(cam.app.state.settings.db_path).parent / 'client.log'
+    assert 'camera refused' in log.read_text(encoding='utf-8')
+    assert cam.post('/api/client-log', json={'message': 'x'}, headers={'X-API-Key': 'wrong'}).status_code == 401

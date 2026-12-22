@@ -77,8 +77,8 @@ are back-dated from the tick counter and tagged `uncertain`.
 ```powershell
 copy firmware\secrets.example.py firmware\secrets.py   # fill in Wi-Fi, key, server
 cd firmware
-..\.venv\Scripts\python -m mpremote connect COM7 cp main.py config.py sht31.py sampleq.py net.py scale.py hx711.py pn532.py calibrate.py secrets.py :
-..\.venv\Scripts\python -m mpremote connect COM7 reset     # then: ... repl  to watch the log
+..\.venv\Scripts\python -m mpremote connect COM8 cp main.py config.py sht31.py sampleq.py net.py scale.py hx711.py pn532.py calibrate.py secrets.py :
+..\.venv\Scripts\python -m mpremote connect COM8 reset     # then: ... repl  to watch the log
 ```
 
 ### Coverage tracker demo (`coverage/`)

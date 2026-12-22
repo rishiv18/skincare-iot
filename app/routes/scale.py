@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from app import clock, routine
+from app import clock, power, routine
 from app.auth import require_key
 from app.db import mark_seen, transaction
 from app.deps import get_conn
@@ -27,6 +27,7 @@ class WeightSample(BaseModel):
 class WeightBatch(BaseModel):
     device_id: str = Field(min_length=1, max_length=100)
     samples: list[WeightSample] = Field(min_length=1, max_length=500)
+    power: Literal['on', 'standby'] | None = None      # the mode the dock is in
 
 
 class UsageIn(BaseModel):
@@ -53,8 +54,10 @@ def add_weights(b: WeightBatch, request: Request, conn=Depends(get_conn)):
                 (b.device_id, s.sample_id, s.seq, s.sampled_at or now, now, quality, s.raw, s.grams))
             saved += cur.rowcount
         mark_seen(conn, b.device_id, now)
+        power.note_dock(conn, b.device_id, b.power)
     routine.auto_apply(conn, request.app.state.settings)     # bottle back on the pad: product applied
-    return {'saved': saved, 'duplicates': len(b.samples) - saved, 'command': _pending_request(conn, now)}
+    return {'saved': saved, 'duplicates': len(b.samples) - saved, 'command': _pending_request(conn, now),
+            'power': power.desired(conn, request.app.state.settings)[0]}
 
 
 # ---- Zero and calibration from the app ----

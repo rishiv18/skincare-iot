@@ -36,6 +36,14 @@ SAMPLE_INTERVAL_S = 5 if BENCH else 30
 # Offline queue: samples held in RAM while the server can't be reached.
 # 2000 samples = about 16 h at 30 s. The oldest are dropped first when full.
 QUEUE_MAX = 2000
+# Power: 'on' (scale, NFC, Wi-Fi awake) or 'standby' (temperature only); the server chooses, see app/power.py
+CPU_ON_HZ = 240_000_000
+CPU_STANDBY_HZ = 80_000_000
+STANDBY_FAILSAFE_S = 120   # standby with no successful upload this long: wake up (see upload_task)
+# After standby the HX711's zero has moved 5-12 g (measured 2026-12-21); restore it once steady
+WAKE_STEADY_N = 3          # seconds of steady 1 s medians
+WAKE_STEADY_G = 0.5        # steady = within this spread
+WAKE_REZERO_G = 20         # a bigger change is a bottle put on/taken off while asleep, not drift
 UPLOAD_BATCH = 50          # samples per POST (server accepts up to 500)
 UPLOAD_EVERY_S = 1         # weights reach the phone within ~1 s (live dosing on the weigh station)
 UPLOAD_BACKOFF_MAX_S = 120 # after failures: 20, 40, 80, 120 s ...

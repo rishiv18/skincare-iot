@@ -11,7 +11,7 @@ Related documents:
 
 ---
 
-## System at a glance (as of 2026-12-20)
+## System at a glance (as of 2026-12-21)
 
 ```
  ESP32-S3 dock (MicroPython)                 Laptop (FastAPI + SQLite)                  Phone (web app)
@@ -43,14 +43,40 @@ Data sources (heterogeneous time series for the DSP section):
 
 ---
 
+## Project timeline by phase
+
+The dated entries below give the detail. Dates come from git commits, database timestamps and this log.
+
+| Phase | Dates | What was built | Evidence |
+|---|---|---|---|
+| 1. Sensing set-up | 25 Oct – 4 Nov | ESP32 + SHT31 posting to a FastAPI/SQLite server; Open-Meteo weather logger; PN532 NFC reader brought up; first multi-tag collection test | commits 25, 26, 30 Oct; `readings` from 25 Oct; `scans` 30 Oct and 4 Nov |
+| 2. Design and software foundation | 14 – 20 Nov | Design spec and Stage 1 plan; FastAPI server with versioned schema, routine state machine, dock emulator, phone app; ESP32 firmware with offline queue | commits 14–16 Nov; `readings` 16 Nov |
+| 3. Weighing prototype | 29 Nov | HX711 load-cell read-out test | commit 29 Nov |
+| Pause | 4 – 12 Dec | Project progress paused due to ongoing mental health challenges | — |
+| 4. Hardware integration and data collection | 13 – 19 Dec | All sensors on the ESP32-S3; weigh station; routine workflow; unattended week-long collection; weather backfill | entries 13–19 Dec; continuous `readings` and `weights` |
+| 5. Guided routine, camera and analysis | 20 – 21 Dec | Hand-on-face coverage tracking, guided mirror routine, photos, gestures, phase icons, report figures | entries 20–21 Dec |
+
+---
+
 ## Timeline
 
-### 2026-10-26 — Initial sensing tests
-*(reconstructed from the README progress log and file dates)*
+### 2026-10-25/26 — Initial sensing tests
+*(reconstructed from the README progress log and git commits of 25–26 Oct)*
 - ESP32 + SHT31 posting indoor readings; `weather_logger.py` logging Open-Meteo outdoor weather.
 - First data: 17 indoor readings (avg 28.6 °C / 53.6 % RH), 18 outdoor (avg 9.7 °C / 70.7 % RH).
 - `scripts/daily_commit.ps1` and `scripts/update_progress.py` added to commit data and update the README daily.
 - Helper scripts: `check_data.py`, `check_weather.py`, `export_data.py`, `dashboard.py` (Streamlit).
+
+### 2026-10-30 — NFC reader brought up
+*(reconstructed from git: commit "NFC_Success" and the `scans` table)*
+- `nfc_test.py`: I2C scan on SDA=GPIO8 / SCL=GPIO9 to check the PN532 answers at 0x24.
+- First tag reads stored: 6 scans of 2 tags on 30 Oct.
+
+### 2026-11-04 — First combined collection test
+*(reconstructed from the database)*
+- Dock logged 264 indoor readings in one day (mean 24.7 °C / 33.3 % RH), alongside the weather logger.
+- 23 NFC taps of 4 different tags recorded, testing that bottle identity could be logged with the sensor data.
+- **Report:** this is the first day where two heterogeneous sources (SHT31 + NFC events) were logged together.
 
 ### 2026-11-14 — Design and Stage 1 plan
 - Wrote the prototype design (`docs/superpowers/specs/...design.md`): intent, marking alignment, staged goals,
@@ -59,8 +85,8 @@ Data sources (heterogeneous time series for the DSP section):
 - **Report:** the "Approaches considered" and "Marking alignment" sections of the spec are ready-made material
   for the design-rationale part of the report.
 
-### 2026-11-20 — Stage 1: server, routine loop, emulator, phone app
-*(reconstructed from file dates)*
+### 2026-11-15 to 11-20 — Stage 1: server, routine loop, emulator, phone app
+*(reconstructed: git commits 14–15 Nov; some files last modified 20 Nov)*
 - FastAPI app in `app/`: config, API-key auth, SQLite schema with versioned migrations (`PRAGMA user_version`).
 - Routes: sensor ingest, catalogue (products, bottles, NFC tag pairing), routine plans, sessions,
   dock cue / device liveness, health.
@@ -68,6 +94,24 @@ Data sources (heterogeneous time series for the DSP section):
 - `tools/dock_emulator.py`: software stand-in for the ESP32 — the design-stage emulation the coursework rewards.
 - Phone web app (`static/`) with a working login screen.
 - **Video:** the emulator is a good way to show the routine loop without hardware.
+
+### 2026-11-16 — ESP32 logging firmware with an offline queue; dashboard fixes
+*(reconstructed from git commits of 16 Nov)*
+- `firmware/`: MicroPython firmware for the ESP32 with the SHT31 driver, a RAM sample queue that keeps sampling
+  while Wi-Fi is down, and batch upload with sequence-numbered sample IDs so re-sent batches are deduplicated.
+- `tests/test_firmware.py`: the firmware logic tested on the laptop.
+- `dashboard.py`: plots by sample time, time-range filter, device liveness, lines that break at gaps.
+- 78 readings logged through the new firmware on 16 Nov.
+
+### 2026-11-29 — Load cell read-out test
+*(reconstructed from git commit "loadcelltesting")*
+- `loadcelltest.py`: bit-banged HX711 driver (24-bit read with interrupts disabled, 2 s timeout) to check the
+  load cell and amplifier before building it into the dock.
+- The pins in this test (DT=5, SCK=4) turned out to be swapped; 13 Dec uses DT=GPIO4, SCK=GPIO5.
+
+### 2026-12-04 to 12-12 — Project paused
+- Project progress paused due to ongoing mental health challenges. No development or data collection
+  in this period.
 
 ### 2026-12-13 — Hardware bring-up and data collection (no LEDs)
 
@@ -907,7 +951,542 @@ prototype (`coverage/`, port 8600) stays separate and unchanged in purpose.
 - **Report/video:** shows the step from the user's side (a mirror and one sentence) while the data side is
   complete; good clip: dispense on the dock, phone propped up, sheen filling in, timer.
 
-**Tests:** 236 passing (`.venv\Scripts\python -m pytest -q`).
+### 2026-12-20 (evening) — Dock firmware updated; server restarted on the new code
+
+- `firmware/scale.py` (lifts over 5 minutes are not a use) copied to the dock over USB (now COM8, was COM7)
+  and the board reset. Calibration on the board kept (`scale_cal.json`); weights resumed within seconds.
+  The empty pad read about −5.3 g afterwards, outside the automatic zero's ±3 g capture, so it needs one
+  Zero from the app.
+- Phone and dock servers restarted by the supervisor; the database migrated to v8 (backup
+  `skincare_data.db.backup-v7`). The dock is about to move to a battery pack, so the indoor temperature and
+  humidity series may change place from here on.
+
+### 2026-12-20 (night) — Routine rebuilt as one guided mirror view (from the user's phone recording)
+
+The user's screen recording (`FacialTrackingTest/WhatsApp Video 2026-12-20 at 22.43.04.mp4`, iPhone, dock on
+battery and offline) showed the routine was hard to use:
+- the camera screen stayed on "Getting the camera ready / Starting the front camera…" although the video was
+  showing, so tracking never started (on iPhone the `video.play()` promise can stay pending; the code waited on it);
+- the camera view didn't cover the screen; the routine page and "End routine early" showed underneath;
+- Today and Routine showed long product lists with reasons; the step page, the camera and the timer were three
+  separate screens, with Apply → Done → timer taps for every product.
+
+Changes (user: always the apply view, an instructional guided routine from the start, no big product list,
+minimal tapping after Start):
+- **One full-screen guided view (`static/guide.js`, replaces `apply.js`)** from Start to the last product: the
+  front-camera mirror throughout; top: progress bars, product photo and name, End; bottom sheet: one instruction,
+  one status line, and a button only when needed. Each product: "Put the <product> on the scale" → "Dispense
+  about 0.30 g" → "…then put the bottle back" → spreading with the gold sheen and live instructions ("Now your
+  right cheek") → "Let it absorb" with a big countdown and "Next: <product>" → next product, all automatic.
+  Spreading finishes by itself once every area looks even and the hands come down for 2.5 s (Done is there to
+  finish early). After a rinse-off cleanser: "Rinse with water and pat dry, then put the <next> on the scale".
+- **Taps:** Start (which also grants the camera). With the scale working, nothing else; with the scale offline
+  or uncalibrated, one "Ready" per product. Skip / Skip wait are small text links.
+- **Camera start no longer waits on `play()`** (waits for the first frame, at most 4 s); the camera and model
+  loading show as a small pill ("Starting the camera…", "Loading face tracking…") without blocking the steps;
+  the screen is kept awake (Wake Lock) during the routine.
+- **Today:** each routine is a card with product photos, "6 products, about 9 min" and Start; names behind "See
+  products". No reasons or wait tags in the list. No scale weights on the routine screens.
+- **Phone errors are logged:** `POST /api/client-log` appends camera/tracking errors to `client.log` (git-ignored),
+  since the phone has no console. Steps now say whether they are rinse-off (`rinse_off`).
+- **Checked:** 238 tests. Headless phone-size Chrome on a throwaway database copy (port 8701, test key), the
+  recorded serum clip as the camera and fake scale readings: Today card → Start → "Put … on the scale" → "Dispense
+  about 0.30 g" → lifted → back → spreading ("Now your left cheek", "Now your right cheek", "Now your forehead",
+  warnings) → Done → "Let it absorb 0:58, Next: …" → Skip wait → next product → scale readings stopped →
+  "Dispense about 0.30 g into your hand / Ready" → Ready → spreading → End → summary. Found and fixed one bug
+  (summary used a removed helper). Real servers restarted on the new code.
+- **Report/video:** before/after of the same routine (recording vs new guided view); a good example of a
+  usability test changing the design.
+
+### 2026-12-21 — Routine: where-to-apply mask, hand washing and skin prep, shorter routines, done state
+
+From the user's second phone recording (WhatsApp video 2026-12-21 10:39): the dock was offline, so every
+product needed a Ready tap; Done was tapped on every product; the lips/eyes warning only appeared after touching
+them; two eye creams were in one morning routine (6 products); after finishing, Today still offered "Start
+morning routine".
+
+- **Research (for the report):** the AAD's order is cleanse, treat, moisturise, protect, and it warns that too
+  many products irritate. Its basic advice is cleanser and sunscreen, plus one product for your main concern.
+  Cleveland Clinic says to use as few products as possible, one serum at a time, AM about 3 steps and PM 3–4,
+  and a moisturiser usually instead of a separate eye cream. The AAD also says: wash your hands first; cleanse
+  with lukewarm water then pat dry; moisturiser on still-damp skin; retinoid 20–30 min after washing on dry
+  skin; sunscreen last. Sources:
+  - aad.org/public/everyday-care/skin-care-basics/care/apply-skin-care-certain-order
+  - …/skin-care-in-your-20s
+  - …/face-washing-101
+  - …/dry/dermatologists-tips-relieve-dry-skin
+  - …/care/how-to-remove-makeup
+  - health.clevelandclinic.org/proper-skin-care-product-order
+  - my.clevelandclinic.org/health/treatments/23293-retinol
+
+  No authoritative source was found for "toner or hyaluronic acid on damp skin", so that rule was left out.
+- **Product selection (`app/recommend.py`):**
+  - One product per step (serum, eye and other were 2).
+  - At most `MAX_PRODUCTS` = 5 per routine; over the cap, Other goes first, then toner, then eye.
+  - The serum whose active suits the time of day wins (vitamin C AM; retinoid/acid PM); otherwise
+    least-recently-used, so serums and eye creams take turns day to day.
+  - Clashing actives are checked before the one-per-step rule, so the reason shown is the useful one.
+  - The user's morning went from 6 to 4 products (serum, eye, moisturiser, SPF), evening from 5 to 4. The
+    serum alternated between two runs (Génifique, then Niacinamide).
+- **Skin state per product** (`recommend.skin_state`, in each step as `skin`): rinse-off = wet, retinoid = dry,
+  moisturiser = damp, otherwise no rule. The guide turns it into one line before the bottle, e.g.:
+  - "Rinse with lukewarm water / Then pat your face completely dry"
+  - "Splash a little water on your face first; it goes on slightly damp skin"
+- **Hand washing:** the routine opens with "Wash your hands with soap and water", a 20 s countdown that moves on
+  by itself (or as soon as the bottle is lifted).
+- **Where-to-apply mask:** from the start of each product, the tracker runs without counting and draws a mask
+  (a second canvas): the product's target skin as a soft light wash, keep-off skin (eyes, lips) in red, the
+  applied sheen on top. The user sees where it goes before touching the face; the warning text is still there.
+- **Fewer taps:**
+  - Scale offline: fingertips on the face for 0.7 s after "Dispense … into your hand" = dispensed, and
+    spreading starts. Ready appears only without face tracking, or after 10 s with nothing happening.
+  - Spreading finishes by itself when the hands come down and it's even (2 s), or ≥ 45 % covered (3.5 s), or
+    after ≥ 3 s of spreading and 8 s with the hands down. Done became a small "I'm done" link.
+- **Done state and history:**
+  - `GET /api/today` now includes `history` (`plans.history`): today's finished routines, an 84-day grid (0/1/2
+    routines per day), this week's count and the streak. Complete and partial count; abandoned doesn't.
+  - Today shows "Morning routine complete" (tick, finish time, products done, "Do it again") and a
+    contribution-style grid ("Your routines, 1 of 14 this week").
+  - The summary title is "Morning/Evening routine complete".
+- **Checked:**
+  - 242 Python tests. New ones: one serum suited to the time of day; the cap drops toner first; skin-state
+    rules; history grid/today/streak. Two tests rewritten for one product per step. JS tests pass.
+  - Headless phone-size Chrome on a database copy (port 8701, test key) with the serum clip as camera:
+    - Today shows the real "Morning routine complete" card.
+    - Do it again → wash countdown → moved on by itself after 20 s → "Put … on the scale" → lifted/returned
+      → spreading with the mask → **finished by itself** → absorb → next.
+    - Scale readings stopped → "Dispense about 0.10 g into your hand" → the face touch in the clip **started
+      spreading with no tap** (Ready showed only after 10 s).
+    - Summary "Morning routine complete" → Today card and grid.
+  - The mask was too faint at first (light 0.16, red 0.42 alpha) and was strengthened (0.30 / 0.62, less blur).
+- **Report/video:**
+  - Before/after of the morning routine (6 → 4 products) with the research as justification.
+  - The red/light mask before touching is a good video shot.
+  - The grid is a simple adherence-over-time figure.
+
+### 2026-12-21 — Today: the routine for this time of day is the big one
+
+User request: before starting, the morning routine's button should be big in the morning, and the evening
+routine's in the evening.
+
+- **Change (`static/app.js` renderToday, `app.css`):**
+  - The routine for this time of day comes first as a large card: bigger title and product photos, and a
+    full-width 64 px Start button. Morning is 04:00–14:59 on the phone's clock, evening otherwise; a routine
+    in progress always takes the top.
+  - The other routine is one compact row (name, "N products, about M min", a small Start). Once finished, it
+    becomes a one-line "… complete, finished at …" row.
+  - Empty days in the routines grid are now visible in light mode too.
+- **Checked:** headless phone-size Chrome on a database copy, screenshots at the real time (morning: "Morning
+  routine complete" card on top, evening as a row) and with the clock set to Tokyo (evening: big "Start evening
+  routine", morning as a done row). Static change only; the live app serves v=23 without a restart.
+- **Report/video:** the home screen adapts to the time of day.
+
+### 2026-12-21 — Dock power: automatic on / standby
+
+**Why:** the dock now runs from a battery pack. The user asked for off / on / standby (only the temperature
+sensor drawing power), controlled automatically.
+
+**Earlier the same day:** "Dock offline" turned out to be the HX711. Since the dock was re-powered at 10:00 it
+had almost never signalled "ready", and the few readings were near-all-ones (−16385, −262145…: no power or DT
+loose). Only 12 weights arrived in 1.5 h, so the 15 s online check failed between the 30 s temperature uploads.
+The user reseated the wires and readings came back (−0.6 g empty).
+
+- **Modes:** `on` (scale, NFC, Wi-Fi awake, as before) and `standby`. True "off" isn't offered: an ESP32 can't
+  power itself back on, and that needs hardware (a latching power switch).
+- **Standby on the dock:**
+  - HX711 powered down (SCK held high, ~1 µA).
+  - PN532 PowerDown (woken by the next I2C command, then re-initialised).
+  - CPU 240 → 80 MHz.
+  - Wi-Fi modem sleep (`PM_POWERSAVE`; `PM_NONE` again when on, since modem sleep made it miss packets).
+  - Temperature every 30 s as always, so the indoor series stays continuous.
+  - Firmware: `set_power()` in `main.py`; `hx711.power_down/up`, `pn532.power_down`, `net.set_power_save`.
+    Coming back on resets the lift detector and leaves a gap in `seq` for the seconds asleep.
+- **Who decides (`app/power.py`, `power-v1`):** the laptop; the dock just follows. Every upload reply carries
+  `power` (readings every 30 s, so it wakes within ~30 s), and every upload reports the dock's mode
+  (`devices.power`). The automatic rule, first match wins:
+  1. The user's setting (Automatic / Always on / Standby).
+  2. A routine running or a scale request waiting.
+  3. The app opened in the last 10 min (`/api/today` or `/api/sessions/current`, noted at most every 30 s).
+  4. Routine times 06:00–11:00 and 19:00–24:00.
+  5. Otherwise standby.
+- **Online check:** a dock in standby counts as online if seen within 75 s (it uploads every 30 s), so the badge
+  doesn't flicker.
+- **App:**
+  - The badge says "Waking the dock…" while it comes out of standby, and "Dock offline" only when nothing arrives.
+  - The routine's "Put … on the scale" says "Waking the scale…" instead of falling back to manual.
+  - Scale → "Zero, recalibrate or power" has a Dock power setting and a line saying what the dock is doing now.
+  - `GET/PUT /api/dock/power`.
+- **Schema v9:** a `kv` table (power setting, app last seen) and `devices.power`. The real DB was backed up as
+  `skincare_data.db.backup-v8` by the migration.
+- **Battery-pack caveat:** many power banks switch off below ~50–100 mA. Standby may fall below that; check by
+  leaving the dock in standby for a few minutes.
+- **Checked:** 246 tests. New `tests/test_power.py`: reply carries the mode and the dock's report is stored;
+  setting overrides; opening the app wakes the dock and reports "waking"; 03:00 is standby and 07:30 is on; a
+  standby dock is online at 40 s and offline at 90 s. Reply-shape tests ignore `power`; migration tests expect
+  v9. Servers restarted (schema 9, app v=24).
+- **On the dock (USB, COM8):** firmware uploaded and watched over serial.
+  - Boot outside routine hours and with the app closed → `[power] standby`, HX711 and PN532 powered down.
+  - Setting "Always on" → woke ~20 s later at the next temperature upload; scale and NFC back.
+  - Automatic → standby again.
+  - Temperature kept arriving every 30 s throughout.
+- **Problem found and fixed:** the HX711's zero jumped over a power-down cycle (+11.4 g once, about −6 g
+  another time), enough to cross the routine's 3 g "bottle on the pad" threshold.
+  - Fix: before sleeping the dock keeps the last reading. After waking, once 3 s of readings are within 0.5 g,
+    a change under 20 g counts as power-up drift: the offset is moved back and reported as an `auto_zero`
+    ("Zero restored after standby").
+  - A bigger change is treated as a real bottle put on or taken off while asleep.
+  - Re-test: 3.06 g before standby → 2.85 g after waking ("Zero restored after standby (−2.9 g)").
+- **Report/video:**
+  - Power budget: on vs standby current (measure with a USB power meter if available).
+  - The 10:00–11:30 weight gap is a good example of a sensor fault detected from the data.
+
+### 2026-12-21 — Before and after face photos, taken by the routine
+
+**Why:** the user asked whether the app takes daily before/after pictures (it didn't) and asked for it. The
+aim is skin change over days.
+
+- **Taken without a tap (`static/guide.js` `tryPhoto`/`cropFace`):** the front camera is already on for the
+  routine.
+  - The guide takes a photo when a stage asks for one and the face has been in view for 0.7 s: facing the
+    camera (nose within 9 % of the face width from the centre), at least 20 % of the frame wide, moving less
+    than 1.2 % per frame, and no hands in the picture.
+  - **Before:** during hand washing or before the first product is applied (bare skin).
+  - **After:** a new last moment for a finished routine, "Morning routine complete / Look at the camera for
+    your after photo". It closes by itself after the photo, or after 12 s, or with "Skip photo". A routine
+    ended early goes straight to the summary.
+  - The photo is cropped to the face from the landmarks (4:5, 480 × 600 JPEG), mirrored as the user sees
+    it, so days line up. A soft flash and "Before photo saved" confirm it.
+- **Stored privately:**
+  - `face_photos/` next to the database (git-ignored); table `face_photos` (schema v10, one before and one
+    after per routine, a retake replaces).
+  - Each photo stores its capture quality (yaw, face width). Never in the exported dataset.
+  - Served only with the API key (the app fetches them and shows blob URLs).
+  - Routes: `POST /api/sessions/{id}/photos/{before|after}` (raw JPEG; 422 if not a JPEG, 409 if photos are
+    off), `GET /api/photos`, `GET /api/sessions/{id}/photos`, `GET /api/photos/{id}.jpg`, `DELETE`,
+    `PUT /api/photos/settings`.
+  - `GET /api/sessions/{id}` returns a routine's state after it ended, so the summary is correct when the
+    last step completes by itself.
+- **In the app:**
+  - The summary has a "Before and after" pair.
+  - Today has a Skin diary: one photo a day (the morning "before" first). Tap a day for its pair and "Delete
+    these photos". A switch turns photos off.
+- **Checked:**
+  - 249 tests. New `tests/test_photos.py`: save, list, serve, retake replaces; key required; non-JPEG and
+    wrong kind are 422, unknown routine 404; turned off is 409; delete removes the file.
+  - Headless run with the serum video: the routine ended in "Morning routine complete / Look at the camera…";
+    the after photo was taken by itself and saved (45 KB face crop); the summary and Skin diary show it.
+  - The before photo wasn't taken in the test, because the clip has a hand near the face throughout. That is
+    the no-hands rule working; on the phone it's taken while you stand back after washing.
+  - Crop widened (1.55 → 1.85 × face height) after seeing the first photo; switch layout fixed.
+  - Servers restarted: schema 10, backup `skincare_data.db.backup-v9`, app v=26.
+- **Report/video:**
+  - The Skin diary is the visual for "does the routine help over weeks".
+  - Privacy design (local only, key-protected, excluded from the dataset, off switch) is worth a paragraph.
+
+### 2026-12-21 — Dock silent in standby: sensors unplugged, and two standby flaws fixed
+
+- **Seen:** nothing from the dock from 11:52 to 12:59, with the battery pack on.
+- **Diagnosis:** the dock was plugged in by USB with the battery attached and read over serial. The program
+  was running, Wi-Fi up, uploads returning 200, but `i2c.scan()` returned `[]` at 80 and 240 MHz. Neither the
+  SHT31 (0x44) nor the PN532 (0x24) answered, and SDA/SCL read high. So the I2C sensors had lost power or
+  ground (loose wire, like the HX711 earlier).
+- **Flaw 1:** in standby the dock only sends temperature, so with that sensor gone it sent nothing. It looked
+  dead and, since the mode only arrives in upload replies, could never be woken.
+- **Flaw 2 (latent):** Wi-Fi modem sleep in standby; the firmware's own earlier note said it made uploads time
+  out.
+- **Fixes (firmware):**
+  - Wi-Fi modem sleep is never used.
+  - Fail-safe: a standby dock with no successful upload for 120 s (`STANDBY_FAILSAFE_S`) wakes itself.
+  - The dock refuses standby while the temperature sensor is failing (`state['sht_ok']`), and wakes if it
+    fails during standby.
+- **Checked on the dock:**
+  - The fail-safe fired after 120 s ("no upload for 120 s: waking up").
+  - With the sensor-health rule it stays on with the sensors missing; the server sees it (`power = on`, seen
+    within seconds).
+  - Standby now saves less power: the HX711, PN532 and CPU go down, but not the radio.
+- **Hardware fixed (13:28):** the user reseated the I2C wires. The scan then found 0x24 (PN532) and 0x44 (SHT31).
+  After a restart, temperature readings resumed (25.2 °C, 43 %RH), and the dock went back to standby by itself
+  (quiet hours, sensor healthy).
+- **Report:** an example of a fault found from the data and the serial log, and of a design flaw (one-way
+  control channel) found in testing. Good material for the reliability/limitations section.
+
+### 2026-12-21 — Test video 3: rinse, timers, which bottle is on the pad, thumbs-up
+
+**Why:** the user's third phone recording (evening routine, 13:53) and the server/dock logs for the same minutes
+showed these faults:
+
+1. **No rinse.** After the cleanser's camera stage the app went straight to "Dispense 0.30 g" of Niacinamide
+   with cleanser still on the face.
+2. **No massage time.** The cleanser stage ended when the hands came down (~50 s), with no countdown.
+3. **Previous bottle taken for the next.** The cleanser (61.9 g) was still on the pad when the serum step
+   started. The 30 s look-back took lifting it off as "Niacinamide lifted", so the app sat on "Bottle lifted…"
+   for 1½ min.
+4. **No NFC check.** No tag was read during the routine (the last read was 13:48), and nothing needed one:
+   any weight change counted as the right bottle.
+5. **Phantom doses at Start** (13:49–13:50, logs only). The empty pad read ~10 g after restarts. Its drift
+   looked like a lift-and-return, so two products were "applied" within a second of Start, three times.
+6. **Wording.**
+   - "Keep the dropper off your skin" appeared for a pump cleanser.
+   - "Wet your face" was a subtitle that was missed.
+   - Bright Reveal "Spot Fading" Serum-In-Cleanser was classed as a spot treatment, so it had no camera stage.
+
+**User errors noted:**
+- Not zeroing after the restarts (the cause of fault 5).
+- Dispensing the cleanser onto a dry face.
+- Leaving the used bottle on the pad.
+- Phone at 4 % with notifications covering the panel.
+
+**Changes:**
+- **Scale (`app/station.py`):**
+  - `clear_first`: a step's readings only count after the pad has been seen empty, unless this step's own tag
+    has been read. Until then the state is `occupied`.
+  - Steps after the first no longer look back 30 s.
+  - Stable readings under `MIN_BOTTLE_G` (15 g) are not a bottle.
+- **NFC (`app/routine.py`):**
+  - `step_tag()`: whether the step's bottle has a tag and what the reader saw during the step.
+  - `auto_apply` needs the step's own tag for a tagged bottle.
+  - `current.tag` is sent to the phone.
+- **Phone, scale and tag messages:**
+  - "Take the ‹last bottle› off the scale", or "Take everything off the scale / Zero the scale" (`occupied`).
+  - "That's the ‹other bottle›; put ‹X› on instead" (no thumbs-up while it's there).
+  - "Can't read its tag / Use it anyway" after 8 s on the pad, or "Was that ‹X›?" when a dose was measured
+    without the tag. "Use it anyway" waives the tag, and the dose still counts when the bottle is put back.
+  - "✓ Recognised" when the tag matches.
+- **New stages, each with a countdown, a link and a thumbs-up:**
+  - Wet your face (10 s) before a wash-off product.
+  - Massage countdown (60 s) during a wash-off product's camera stage; spreading can't finish by itself
+    before it ends, and there's a buzz when it does.
+  - "Rinse it off with lukewarm water" (30 s), then "Pat dry" or "Pat lightly, leave it damp" (10 s),
+    according to the next product's skin state. Pat dry is skipped if the next product goes on wet skin.
+  - The absorb wait is renamed "Leave it to absorb".
+- **Thumbs-up:**
+  - `isThumbsUp` in `coverage/coverage.js`: a fist with the thumb straight up, its tip the highest point of
+    the hand, at least 3 fingers curled. It uses the hand points the guide already tracks.
+  - Held for 1 s, with a filling ring; it does the stage's `desc.thumbsUp`, once per stage.
+  - A hint line shows what it will do. It's off while the bottle is lifted, since a grip can look like one.
+- **Wording:**
+  - "Keep the bottle off your skin" (the dropper wording is kept for serums).
+  - `care.application`: "dark spot" / "spot fading" and every wash-off product count as whole-face.
+
+**Checked:**
+- 257 tests (new `tests/test_identity.py`: drift, previous bottle, tag wait, wrong tag, use-anyway dose,
+  plus a spot-fading test) and the JS thumbs-up shape tests (thumbs-up, down, open hand, tucked thumb).
+- A headless evening routine on a DB copy with fake weights and NFC scans showed, in order: wash, wet face,
+  take everything off, can't read its tag, recognised, 60 s massage, rinse, take the cleanser off the scale,
+  and wrong bottle.
+- The thumbs-up itself is only tested on synthetic hand points; it needs trying on the phone.
+
+**Open:** why no tag was read in the video's routine is not known (tag position over the reader, or the reader
+not polling). The app now says so instead of carrying on silently.
+
+**Report/video:** a good "test → diagnose from logs → fix" example. The identity check (weight + NFC) and the
+touch-free thumbs-up are worth a paragraph each.
+
+### 2026-12-21 — Actions aren't timed; thumbs-up only away from the face; easier before photo
+
+**Why:** the user said an action such as "wet your face" can take longer and shouldn't be time-limited: only
+skincare times should be counted down, and actions should end with a thumbs-up. The user also asked to confirm
+the before/after photos are in the routine. None were saved from the 13:53 run, and there were no client errors.
+
+**Changes:**
+- **No countdown on actions:** wash hands, wet the face, rinse and pat dry each wait until a thumbs-up (or the
+  link). Only the 60 s massage of a wash-off product and the absorb wait still count down.
+- **Before photo (`tryPhoto`):** it now needs no hand over or beside the face (face box + 25 % / 15 %), instead
+  of no hand anywhere in the picture. At a sink the hands are rarely out of view, which is probably why the
+  13:53 run took none. It is also asked for during "Wet your face", while the skin is still bare.
+- **Thumbs-up:** it only counts for a hand away from the face. In a headless run a hand spreading product
+  registered as a thumbs-up and moved a step on. Each thumbs-up is now logged to `client.log`.
+
+**Checked:**
+- 257 tests and the JS tests pass.
+- Headless: the wash step stayed put for 25 s with no countdown; rinse and pat had no countdown; the massage
+  and absorb timers remain.
+- The before photo was saved by itself, twice, from the test video (hands near the face at times).
+- 2-minute soak on a "Move on" step with the hands-on-face video: no thumbs-up fired, nothing applied.
+- After photo: unchanged; it was checked earlier ("Morning routine complete / Look at the camera").
+
+**Report:** a distinction worth stating: user-paced actions vs product-timed steps.
+
+### 2026-12-21 — Before/after photos as their own oval steps; the camera zooms to the face
+
+**Why:** the user asked for the before and after photos to be intentional steps with a clear instruction and an
+oval to line the face up with. During product steps, the selfie camera should zoom into parts of the face, or at
+least centre it, so it does better than a mirror.
+
+**Photo steps (`static/app.js`, `static/guide.js` `photoGuide`):**
+- **Before photo:** the first step of every routine (before hand washing). Its title reads "Before photo:
+  line your face up with the oval", with "Skip photo" as the link.
+- **After photo:** the last step of a finished routine, titled "‹Evening› routine complete". It is no longer
+  time-limited (the earlier 12 s timeout is gone).
+- **The oval:** a dashed oval (3:4, 64 vw) with the rest of the picture dimmed. The face's hairline-to-chin
+  must fill 60–95 % of it, centred within 12 % sideways and 10 % vertically.
+- **One instruction at a time:** "Lower your hands", "Move a little closer / back", "Move a little to your
+  right / left" (mirror sense), "Bring your face up / down a little", "Look straight at the camera" (yaw
+  ≤ 0.12, loosened from 0.09 after a natural pose failed it), "Hold still". A new instruction shows only after
+  holding for 0.5 s, so it doesn't flicker.
+- **Capture:** when the face is lined up, the oval turns solid gold with "Hold still…". After 0.7 s the photo
+  is taken (face crop, mirrored), there is a flash and "Before photo saved", and the step ends by itself.
+- The photos are no longer taken in passing during other steps.
+
+**Framing (`frameView`):**
+- During product steps, the camera picture, the mask and the sheen zoom and move together (CSS transform on a
+  `.guide-stage` wrapper) so the face fills about 42 % of the screen height, centred at 36 %.
+- While spreading, it leans 60 % towards the area being instructed ("Now your left cheek") at about 62 %
+  fill, with a maximum zoom of 2.2×.
+- It eases each frame, never shows past the edge of the picture, holds for 1.5 s when the face is briefly
+  lost, and resets for photo and action steps.
+- Tracking always uses the full camera frame, so accuracy is unchanged.
+
+**Checked:**
+- 257 tests and the JS tests pass.
+- Headless, using frames from the user's video as the camera:
+  - the oval step gave directions ("Move a little to your right": the face was left of the oval on screen,
+    and mirror-correct);
+  - with the face placed in the oval, the before photo was taken by itself, saved as a face crop, and the
+    routine moved on to hand washing;
+  - zoom: 1.1× at dispensing and 1.6–1.7× while spreading on the cheek, with the red eye mask staying on the
+    eyes.
+
+**Report/video:** the oval makes photos comparable day to day (same distance and angle), which matters for
+judging skin change. Digital framing is a selfie-camera advantage over a mirror.
+
+### 2026-12-21 — Thumbs-up: quicker, one gesture moves one step, white icon
+
+**Why:** the user's real test showed three problems:
+- a thumbs-up took a while to register;
+- the thumb takes 1–2 s to lower, and in that time it also completed the next few steps;
+- they don't like the emoji.
+
+**What (`static/guide.js`, `static/app.css`):**
+- **Hold time:** 1.0 s → 0.6 s. Missed detections shorter than 0.25 s while the thumb is held no longer
+  restart the ring, which was the main cause of slow registering: the hand model drops the odd frame.
+- **Release before re-arming:** after a thumbs-up fires, no further thumbs-up counts until none has been seen
+  for 0.5 s. A thumb still up as the next step appears does nothing; the user lowers it and raises it again.
+  Re-arming is also kept if the action fails.
+- **Icon:** the 👍 emoji is replaced by a white thumbs-up icon (inline SVG, Material "thumb_up") in the ring
+  and in the hint line. The "Got it" pill is now plain text.
+
+**Checked:**
+- 257 tests and the JS tests pass.
+- A headless run with frames from the user's video worked through to spreading, and the hint shows the white
+  icon.
+- The release rule can't be exercised headless (no fake-camera thumbs-up). It needs the user's next real run.
+
+**Report/video:** gesture input needs debouncing like a physical button: fire on press, re-arm on release.
+
+### 2026-12-21 — Test videos 4 and 5: thumbs-up missed on portrait cameras (aspect bug), fixed
+
+**Videos:**
+- **16:46 (old version, before v31, still showing the emoji):** the client log shows the chain-skip the user
+  reported. One thumbs-up gave "Done washing" at 16:42:05.6, then "Wet your face: Done" 1.1 s later. At
+  16:42:49 it gave "Done" and then "Move on" 1.2 s later. The v31 release rule already fixes this.
+- **16:51 (v31):**
+  - **Before photo stage:** worked. It said "Move a little closer", then "Hold still", then "Bring your face up
+    a little", and the photo was saved in about 4 s.
+  - **Washing stage:** the user held thumbs-ups for about 15 s and none registered.
+  - No user error: the thumbs were clear. Some were held in front of the chin, which was the second cause.
+
+**Diagnosis:** both videos were replayed headless through the same MediaPipe hand model, logging every
+frame's checks.
+- **The shape test failed on almost every frame:** "thumb is up" failed in 149 of 151 hand frames in the
+  16:51 video.
+- **Cause:**
+  - MediaPipe's normalised x is a share of the frame width and y a share of the height. On a portrait camera
+    (576×1280, aspect 0.45) one unit of x is about 2.2× longer than one unit of y.
+  - The rule compared the thumb's vertical length with the wrist-to-middle-knuckle length, which in a
+    sideways fist is mostly horizontal. So the thumb measured less than half its real length.
+  - The unit tests used square coordinates, which hid it.
+- **With the aspect corrected,** shape hits went from 0 to 87 frames (16:51 video) and from 13 to 107
+  (16:46 video).
+- **The away-from-face rule** (face box widened by 25 %) then rejected 83 of the 87, because the thumb was in
+  front of or beside the chin.
+
+**Fix:**
+- **`coverage.js`:** `isThumbsUp(hand, aspect)` scales x by width/height before measuring.
+- **`guide.js`:** passes `videoWidth / videoHeight`.
+- **Away-from-face rule:**
+  - It now applies only on product steps (dispensing, spreading, waiting), with a 10 % margin.
+  - On washing, wetting and rinsing steps a thumbs-up counts anywhere.
+  - On product steps the hint reads "Thumbs-up (away from your face): …".
+- **Tests (`tests/js/coverage.test.js`):** a real thumbs-up hand captured from the 16:51 video, which failed
+  before the fix and passes after, plus a portrait-scaled synthetic hand and a portrait thumbs-down.
+
+**False-trigger check:**
+- The corrected rule ran over the 14:04 video (3 min of hand spreading of cleanser and serum; about 4,000
+  frames as the feed looped). It found 7 isolated single-frame shape hits, 5 of them away from the face.
+- There was no run anywhere near the 0.6 s hold, so a false trigger can't fire.
+
+**Checked:** 257 tests and the JS tests pass. Live at v=32.
+
+**Report/video:** a good example of a sensor-geometry bug: the landmark coordinates are not isotropic.
+It was found by replaying real footage through the model rather than trusting synthetic tests. Worth a line
+in the testing section.
+
+### 2026-12-21 — Icons for each kind of step: Scan (NFC), Weigh (scale), Apply, Wait, Prep, Photo
+
+**Why:** the user asked for clear icons that tell NFC reading, using the scale, and applying apart, or a better
+grouping if there is one.
+
+**Grouping:**
+- **Photo:** the before and after photos (camera icon).
+- **Prep:** wash, wet, rinse, pat dry (water-drop icon, with the action as its label).
+- **Scan:** the NFC tag (contactless waves).
+- **Weigh:** the scale (scale icon).
+- **Apply:** spreading (hand).
+- **Wait:** absorbing (timer).
+
+**What (`static/app.js` `phaseStrip`/`guideDesc`, `static/guide.js` `drawPhases`, `static/app.css`):**
+- **Product steps:** the top of the instruction card shows that product's own sequence: Scan (only if the
+  bottle has an NFC tag) → Weigh → Apply → Wait (only if it has an absorb time and isn't rinse-off).
+  The current kind is a gold chip, finished ones are ticked, later ones are dimmed.
+- **When Scan ends:** Scan lasts until the tag is recognised, or "Use it anyway" is chosen, or the bottle is
+  lifted. A wrong, unknown or unread tag stays in Scan.
+- **Steps without a product:** a single chip ("Photo", "Wash", "Wet", "Rinse", "Pat dry").
+- **Icons:** white line icons (inline SVG, `currentColor`).
+- **Screen readers:** the strip announces the current kind.
+
+**Checked:**
+- Headless routine run (scratchpad DB):
+  - Wash: `now:Wash`.
+  - Bottle not yet down: `now:Scan todo:Weigh todo:Apply`.
+  - After the tag was read: `done:Scan now:Weigh todo:Apply`.
+  - Spreading: `done:Scan done:Weigh now:Apply`.
+- Screenshots looked over at 4× zoom.
+- 257 tests and the JS tests pass. Live at v=33.
+
+**Report/video:** the strip makes the IoT split visible to the user. Scan is the NFC reader, Weigh is the
+load cell, Apply is the camera. It is also a good figure for the report.
+
+### 2026-12-21 (evening) — Report figures for the analysis section (`scripts/make_figures.py`)
+
+**What:** a script that reads `skincare_data.db` read-only and writes four one-column (3.5 in) figures as PNG
+(300 dpi) and PDF, plus `figure_stats.json`, to `docs/figures/`. Captions and key numbers are in
+`docs/figures/README.md`. Added `matplotlib` to `requirements-dev.txt`.
+- E1: dock vs outdoor humidity and temperature, 13–21 Dec, with routine starts and detected humidity spikes.
+- E2: the routine in the video (21 Dec 17:19): dock humidity and load-cell trace on one time axis, step bands.
+- E3: load-cell dose against the target dose per product type.
+- E4: fingertip coverage per face area across all tracked applications.
+
+**Why:** section E of the video and the analysis section of the report need real figures from the collected
+data; a script makes them reproducible.
+
+**Findings:**
+- Dock RH vs outdoor RH: r = 0.18 (temperature r = −0.03), over 424 matched 15-min means.
+- 12 humidity spikes (> 4 %RH over a 2-h rolling median). The two largest (+11.7, +15.7 %RH) were during routines.
+- The recorded routine took the dock from a 49.4 % baseline to 65.8 %.
+- Doses: median 0.40 × target, n = 11.
+- Coverage: forehead median 5 %, right cheek 81 %, n = 18 applications.
+
+**How checked:** ran the script and viewed every PNG; fixed label collisions, a clipped axis label and a baseline
+outside the plotted range. Series colours checked with the dataviz palette validator: all checks pass, but
+orange is below 3:1 contrast, so the lines are directly labelled and outdoor is dashed. Gaps longer than
+10 min (dock) or 40 min (weather) break the lines instead of being bridged. "Uncertain" (pre-NTP) dock samples
+are excluded.
+
+**Report/video:** these are the section E figures. The dose and coverage numbers come from only 1–2 days of
+guided routines (from 20 Dec), so present them as early results.
+
+**Tests:** 257 passing (`.venv\Scripts\python -m pytest -q`).
 
 **Data in the database at end of day:** 501 indoor readings, 185 weather readings, 4,114 weight samples,
 29 scans, 8 products / 8 bottles, 0 usage events (load cell not yet calibrated).
@@ -916,6 +1495,20 @@ prototype (`coverage/`, port 8600) stays separate and unchanged in purpose.
 hardware; permanent ARP fix on the laptop; mark duplicate old products as finished.
 
 ---
+
+### 2026-12-21 (late) — Report: annotated photo figures and a load-cell signal figure
+
+1. **What:** `report/make_report_figures.py` builds three figures for `report/main.tex`:
+   `fig_hw_photos` (assembled dock, base electronics, breadboard prototype, SHT31/PN532 boards, labelled),
+   `fig_app_screens` (home screen, guided step with coverage overlay, label OCR, product matches, labelled) and
+   `fig_e5_loadcell_signal` (60 s empty-pad trace, SD 0.059 g; one real cleanser dose, 61.51 to 61.18 g).
+   Signal data: `report/data/sig_data.json` (1 Hz medians from the weights table). Photos are read from a folder
+   passed on the command line and are not committed.
+   **Why:** the report had no photos of the real hardware or app, and the signal processing had no figure.
+   **How checked:** compiled the report with Tectonic: 6 pages plus the cover, all eight figures render.
+   `report_overleaf.zip` holds `main.tex` and `figures/` for upload to Overleaf.
+   Also `fig_wiring` (run with `--wiring`): the dock circuit drawn from `firmware/config.py` pins, for Appendix A.
+   **Report:** Figs. 1, 3, 4 and 9 (appendix).
 
 ## Design decisions and alternatives (for the report)
 
@@ -936,6 +1529,13 @@ hardware; permanent ARP fix on the laptop; mark duplicate old products as finish
 | Local catalogue + fuzzy matching | Online keyword search only; AI matching | Tolerates OCR errors, works offline, fast, explainable, no running cost |
 | Parse brand/name, then "add from label" below 0.75 | Always show the top matches; require Claude | Open databases miss products; a confident wrong answer is worse than an honest "not found" |
 | Span once + automatic zero tracking + Zero/Calibrate in the app | Calibrate over USB each time; manual zero only | Matches kitchen scales; doses are differential so zero drift cancels; works away from the laptop |
+| One product per step, at most 5 per routine; same-type products take turns | Up to 2 serums/eye products, no cap | Dermatology guidance (AAD, Cleveland Clinic): short routines, one serum at a time; 6–9 products was too many and slow |
+| Show where to apply (mask) before touching | Warn only on touching eyes/lips | The user's test: warnings came too late; a mask is understood at a glance |
+| Scale offline: the face touch is the 'dispensed' signal | Ready button per product | No taps with product on the hands; Ready kept as a late fallback |
+| Dock power on/standby decided by the laptop, sent in upload replies | Fixed schedule on the dock; deep sleep with timer wake; hardware power switch | Wakes within 30 s when the app opens; temperature series stays continuous; no extra hardware; rule is testable on the server |
+| A thumbs-up to the camera moves the routine on; weight + NFC must agree before a dose counts | Tapping the phone with wet hands; weight alone | Hands are wet or creamy mid-routine; weight alone confused bottles and drift (test video 3) |
+| Before/after photos taken automatically when the face is still, frontal and hands-free; stored on the laptop only | A photo button; cloud storage; every frame | No taps; comparable framing day to day; face photos are sensitive, so local, key-protected, excluded from the dataset, with an off switch |
+| Whole routine in one guided mirror view, advancing on its own | Separate step page with Apply/Done buttons | The user's phone test: too many screens and taps; hands are busy with product |
 | Apply camera in the routine shows only an instruction and a soft sheen; numbers stored, not shown | Show the % and dots as in the prototype | Feels like a product, not a lab tool; data still complete for analysis |
 | Store the method version with every derived value | Recompute everything with the latest rules | Thresholds keep changing; old and new results stay comparable and recomputable |
 | Coverage from fingertip-to-face landmarks (MediaPipe, in the browser) | See the product on the skin; time-only "face in frame"; send frames to the laptop | Works for clear products; spatial coverage not just time; private and offline; a stand-alone demo first keeps the live collector safe |
@@ -960,8 +1560,17 @@ hardware; permanent ARP fix on the laptop; mark duplicate old products as finish
 | Face coverage filled after one light dab | Small hand-picked cheek patches; touch radius half a patch; one frame counted; pinched fingers counted | Areas from the canonical face model, radius = mesh spacing, 3-frame debounce, pinch gate; checked by replaying the recording |
 | Drinking from a glass counted as face coverage | Hand and glass in front of the face overlap it in 2-D | "Holding" gate (hand looks big and grips, measured on recordings) + count only while recording / in the apply step |
 | Palm press rejected as "holding"; overlay lagged | Face width shrank when the head turned; both models every frame (~11 frames/s) | 3-D face width; face model every 2nd frame (21–27 frames/s) |
+| Phone camera stuck on "Starting the front camera…" | Waited on `video.play()`, which can stay pending on iPhone | Wait for the first frame (max 4 s) instead; errors from the phone go to client.log |
+| Routine needed many taps and three screens per product | Step page, camera and timer were separate | One guided mirror view that moves on by itself from the scale and the tracker |
+| Two eye creams and 6 products in one morning | Up to two per step, no total cap | One per step, cap of 5, products take turns |
+| Keep-off warning only after touching the lips/eyes | Warnings came from touches | Mask with red keep-off areas from the start of each product |
+| Ready/Done tapped on every product | Scale offline (dock on battery) and a strict auto-finish | Face touch = dispensed; more forgiving auto-finish; Done is a small link |
+| Dock shown offline on battery | HX711 wire loose after moving the dock: almost no weights, so the 15 s check failed | Reseated wires; diagnosed from raw counts (near-all-ones) and the seq gaps |
+| Phone moved on with cleanser still on the face; "Bottle lifted" for 1½ min; phantom doses at Start | No rinse stage; 30 s look-back saw the previous bottle; a drifted empty pad looked like a dose; NFC never required | Rinse/pat stages; readings count only after the pad is clear (or the step's tag is read); 15 g minimum bottle; tagged bottles need their tag, with "Use it anyway" |
+| Dock silent for an hour in standby | I2C sensors lost power (loose wire); standby only sends temperature, and the mode only arrives in upload replies | Fail-safe wake after 120 s without an upload; no standby while the temperature sensor fails; no Wi-Fi modem sleep |
 | Apply camera kept saying "Put the bottle down" | A brief grip while reaching or dispensing looks like holding | Only warn after 1.5 s of holding away from the face |
 | Correctly read label still gave wrong products | Product missing from Open Beauty Facts; brand/name/small print not separated | Brand/name parser; "Not in the database → add from label" |
+| Thumbs-up never registered on the phone (test video 5) | MediaPipe x/y are normalised to width/height separately; on a portrait camera the thumb measured < half its length against a sideways fist; plus the near-face rule rejected thumbs beside the chin | Scale x by the aspect before measuring; near-face rule only on product steps, 10 % margin; real-hand regression test |
 
 ## Video shot list (ideas)
 

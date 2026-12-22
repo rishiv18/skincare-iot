@@ -1,0 +1,57 @@
+{
+  "data_from": "2026-12-13",
+  "corr_rh_in_out": 0.18,
+  "corr_t_in_out": -0.03,
+  "corr_n_15min": 425,
+  "rh_spikes": 12,
+  "rh_spikes_near_routine": 3,
+  "rh_spike_peaks": [
+    "13 Dec 22:39 +5.3",
+    "15 Dec 01:14 +4.5",
+    "17 Dec 14:31 +4.7",
+    "17 Dec 23:30 +8.0",
+    "18 Dec 16:36 +4.4",
+    "18 Dec 22:02 +4.3",
+    "20 Dec 00:22 +5.0",
+    "20 Dec 14:28 +4.7",
+    "20 Dec 15:39 +4.3",
+    "20 Dec 20:11 +4.3",
+    "21 Dec 13:53 +11.7",
+    "21 Dec 17:21 +15.7"
+  ],
+  "indoor_rh_mean_sd": [
+    48.0,
+    4.7
+  ],
+  "outdoor_rh_mean_sd": [
+    86.6,
+    5.8
+  ],
+  "indoor_t_mean_sd": [
+    23.5,
+    2.0
+  ],
+  "outdoor_t_mean_sd": [
+    8.9,
+    2.2
+  ],
+  "indoor_samples": 12433,
+  "outdoor_samples": 851,
+  "recorded_routine_rh_base_peak": [
+    49.4,
+    65.8
+  ],
+  "recorded_routine_rh_peak_at": "17:29:32",
+  "dose_n": 11,
+  "dose_ratio_median": 0.4,
+  "dose_within_25pct": 2,
+  "coverage_applications": 18,
+  "coverage_median_by_area": {
+    "forehead": 5.2,
+    "eyes": 31.8,
+    "chin": 50.6,
+    "nose": 60.0,
+    "left_cheek": 74.4,
+    "right_cheek": 81.1
+  }
+}

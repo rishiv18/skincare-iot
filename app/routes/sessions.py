@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app import routine
+from app import power, routine
 from app.auth import require_key
 from app.db import normalize_uid
 from app.deps import get_conn
@@ -55,8 +55,34 @@ def start_session(body: StartIn, request: Request, conn=Depends(get_conn)):
 def current_session(request: Request, conn=Depends(get_conn)):
     routine.expire_stale(conn, settings(request))
     routine.auto_apply(conn, settings(request))
+    power.note_app(conn)                      # the app is open: keep the dock awake
     return {'session': routine.session_state(conn, settings(request)),
-            'dock_online': routine.dock_online(conn, settings(request))}
+            'dock_online': routine.dock_online(conn, settings(request)),
+            'dock_power': power.status(conn, settings(request))}
+
+
+@router.get('/api/sessions/{session_id}')
+def get_session(session_id: str, request: Request, conn=Depends(get_conn)):
+    """A routine's state, also after it ended (the phone shows the summary from it)."""
+    row = conn.execute('SELECT * FROM sessions WHERE id=?', (session_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, 'No such routine')
+    return {'session': routine.state_of(conn, row, settings(request))}
+
+
+class PowerIn(BaseModel):
+    setting: Literal['auto', 'on', 'standby']
+
+
+@router.get('/api/dock/power')
+def get_power(request: Request, conn=Depends(get_conn)):
+    return power.status(conn, settings(request))
+
+
+@router.put('/api/dock/power')
+def put_power(body: PowerIn, request: Request, conn=Depends(get_conn)):
+    power.set_setting(conn, body.setting)
+    return power.status(conn, settings(request))
 
 
 @router.post('/api/sessions/{session_id}/steps/{step_id}/apply')
@@ -94,6 +120,26 @@ def step_coverage(session_id: str, step_id: int, body: CoverageIn, request: Requ
         raise HTTPException(422, str(e))
     except routine.Conflict as e:
         return JSONResponse({'detail': 'This step has already changed', 'session': e.args[0]}, status_code=409)
+
+
+class ClientLogIn(BaseModel):
+    message: str = Field(max_length=500)
+    page: str | None = Field(default=None, max_length=40)
+    agent: str | None = Field(default=None, max_length=200)
+
+
+@router.post('/api/client-log')
+def client_log(body: ClientLogIn, request: Request):
+    """Errors from the phone app (camera, tracking), appended to client.log next to the database."""
+    from pathlib import Path
+    from app import clock
+    path = Path(settings(request).db_path).parent / 'client.log'
+    if path.exists() and path.stat().st_size > 1_000_000:
+        path.replace(path.with_suffix('.log.1'))
+    line = f"{clock.iso(clock.utcnow())}  [{body.page}]  {body.message}  ({body.agent})"
+    with open(path, 'a', encoding='utf-8') as f:
+        f.write(line.replace('\n', ' ') + '\n')
+    return {'ok': True}
 
 
 @router.post('/api/sessions/{session_id}/steps/{step_id}/{action}')

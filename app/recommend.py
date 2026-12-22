@@ -5,9 +5,14 @@ every chosen or left-out product carries the reason, so the user (and the report
    morning products, retinoids, exfoliating acids and benzoyl peroxide are evening products (sun sensitivity),
    "night"/"day" in the name decides, and everything else suits both.
 2. Order: cleanser -> toner -> serum -> moisturiser -> sunscreen (thinnest to thickest, sunscreen last).
-3. One product per type, up to two serums. Eye products (eye cream, eye serum) are their own step after
-   the serums, so they never compete with the face moisturiser. When there is a choice, the weather decides (richer moisturiser
-   when the air is cold or dry, lighter when it is warm and humid), then the one used least recently.
+3. One product per step (cleanse, tone, treat, eye, moisturise, protect) and at most MAX_PRODUCTS in a routine:
+   dermatology guidance is a short routine of cleanse, treat, moisturise, protect (3-5 products); a second
+   serum or eye cream of the same kind adds irritation and time, not benefit. Eye products are their own step
+   after the serum, so they never compete with the face moisturiser. When there is a choice, the serum whose
+   active suits the time of day wins (vitamin C in the morning, a retinoid at night), the weather decides the
+   moisturiser (richer when the air is cold or dry, lighter when warm and humid), then the one used least
+   recently, so products of the same type take turns day to day. Over the cap, optional steps go first
+   (other, then toner, then eye).
 4. Clashing actives are never combined in one routine (retinoid + acid, retinoid + vitamin C,
    retinoid + benzoyl peroxide, vitamin C + acid); the one used least recently wins, so they alternate.
    Exfoliating acids are left out if used in the last 48 hours.
@@ -29,7 +34,10 @@ from app import care, clock
 from app.lookup import TYPICAL_DOSE
 
 ORDER = ['Cleanser', 'Toner', 'Serum', 'Eye', 'Moisturiser', 'Sunscreen', 'Other']
-SLOTS = {'Cleanser': 1, 'Toner': 1, 'Serum': 2, 'Eye': 2, 'Moisturiser': 1, 'Sunscreen': 1, 'Other': 2}
+SLOTS = {'Cleanser': 1, 'Toner': 1, 'Serum': 1, 'Eye': 1, 'Moisturiser': 1, 'Sunscreen': 1, 'Other': 1}
+MAX_PRODUCTS = 5
+DROP_FIRST = ['Other', 'Toner', 'Eye']               # over the cap, these steps go first
+SUITS = {'AM': {'vitamin_c'}, 'PM': {'retinoid', 'acid'}}   # serum actives that fit the time of day
 EYE_DOSE_G = 0.1                                   # a rice-grain amount for both eyes
 
 ACTIVES = {
@@ -140,6 +148,20 @@ def _texture(product: dict) -> str | None:
     return None
 
 
+def skin_state(product: dict) -> dict:
+    """How wet the skin should be for this product: {'state': 'wet'|'damp'|'dry'|None, 'why': ...}.
+    Only what dermatology sources say: cleansers go on a face wetted with lukewarm water (AAD, Face washing 101);
+    moisturiser on still-damp skin to hold the water in (AAD, dry-skin tips); retinoids on dry skin 20-30 min
+    after washing, as wet skin raises irritation (AAD; Cleveland Clinic, Retinol). Anything else: no rule."""
+    if care.application(product)['kind'] == 'rinse_off':
+        return {'state': 'wet', 'why': 'wet your face with lukewarm water first'}
+    if 'retinoid' in actives_of(product):
+        return {'state': 'dry', 'why': 'a retinoid goes on fully dry skin'}
+    if product.get('category') == 'Moisturiser':
+        return {'state': 'damp', 'why': 'moisturiser holds in more water on slightly damp skin'}
+    return {'state': None, 'why': ''}
+
+
 def step_of(product: dict) -> str:
     """The routine step a product fills: its type, except eye products, which have their own step."""
     if product.get('category') != 'Sunscreen' and care.application(product)['area'] == 'eye':
@@ -210,17 +232,10 @@ def recommend(conn, routine: str, cond: dict, now=None) -> dict:
             continue
         def fit(b):
             texture = _texture(b) if category == 'Moisturiser' else None
-            # eye step: thinnest first (eye serum before eye cream), both can be used
-            thin = ORDER.index(b['category']) if category == 'Eye' and b['category'] in ORDER else 0
-            return (thin, 0 if need and texture == need else 1, recency(b))
+            suits = 0 if category == 'Serum' and b['actives'] & SUITS[routine] else 1
+            return (suits, 0 if need and texture == need else 1, recency(b))
         group.sort(key=fit)
         for b in group:
-            picked = [c for c in chosen if c['step'] == category]
-            if len(picked) >= SLOTS[category]:
-                leave(b, f"{picked[0]['name']} is used for this step today"
-                      + (f' ({need_why})' if category == 'Moisturiser' and need and _texture(picked[0]) == need else
-                         ' (used least recently)'))
-                continue
             clash = next(((c, x, y) for c in chosen for x, y in CLASHES
                           if (x in b['actives'] and y in c['actives']) or (y in b['actives'] and x in c['actives'])),
                          None)
@@ -229,10 +244,22 @@ def recommend(conn, routine: str, cond: dict, now=None) -> dict:
                 leave(b, f"{ACTIVE_NAMES[clash[1]]} and {ACTIVE_NAMES[clash[2]]} shouldn't be used together; "
                          f"{c['name']} is used today and they take turns")
                 continue
+            picked = [c for c in chosen if c['step'] == category]
+            if len(picked) >= SLOTS[category]:
+                leave(b, f"{picked[0]['name']} is used for this step today"
+                      + (f' ({need_why})' if category == 'Moisturiser' and need and _texture(picked[0]) == need else
+                         ' (used least recently)'))
+                continue
             reason = []
             if category == 'Moisturiser' and need and _texture(b) == need:
                 reason.append(f'{need} texture because {need_why}')
             chosen.append({**b, 'why': reason})
+
+    for step in DROP_FIRST:
+        while len(chosen) > MAX_PRODUCTS and any(c['step'] == step for c in chosen):
+            c = next(c for c in chosen if c['step'] == step)
+            chosen.remove(c)
+            leave(c, f'a routine works best with {MAX_PRODUCTS} products or fewer; it takes a turn another day')
 
     # rinse-off products (masks, washes) come straight after the cleanser, before anything is left on the skin
     rank = lambda c: 0.5 if c['category'] != 'Cleanser' and care.application(c)['kind'] == 'rinse_off' \

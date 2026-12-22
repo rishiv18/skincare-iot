@@ -20,3 +20,5 @@ locations_requests.log
 .home
 coverage/vendor/
 coverage/models/
+client.log*
+face_photos/

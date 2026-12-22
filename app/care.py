@@ -136,8 +136,11 @@ def application(product: dict) -> dict:
             else 'leave_on'
     area = product.get('area')
     if area not in ('face', 'eye', 'spot'):
+        # "spot" is a spot treatment, but not "dark spot" / "spot fading" (all-over brightening), and a wash-off
+        # product is never put on one spot (2026-12-21: a "Spot Fading Serum-In-Cleanser" lost its camera stage)
+        spot = re.search(r'\b(spot|blemish|patch)\b', name) and not re.search(r'dark spot|spot[- ]?(fading|fade)', name)
         area = 'eye' if re.search(r'\b(eye|eyes|yeux|ojos|augen)\b', name) else \
-            'spot' if re.search(r'\b(spot|blemish|patch)\b', name) else 'face'
+            'spot' if spot and kind != 'rinse_off' else 'face'
     where = {'face': 'face', 'eye': 'around the eyes: pat gently on the orbital bone, not the lids',
              'spot': 'on the spot only'}[area]
     text = "Rinse off: massage in as directed, then rinse with water" if kind == 'rinse_off' else f'Leave on: apply to the {where}' \

@@ -14,6 +14,8 @@ let tickTimer = null;
 let lastSession = null;     // last session state seen on the Routine screen
 let endedSession = null;    // summary to show after a routine ends
 let busy = false;
+let finishing = null;       // session id while the guide shows the end of a routine (after photo)
+let photosOn = true;        // before/after photos (setting on the server)
 
 /* ---------- small helpers ---------- */
 
@@ -196,7 +198,16 @@ function stopPolling() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && tab === 'routine') renderRoutine(); });
 
-function setDock(online) { $('dockBadge').hidden = online; }
+/* Dock badge: hidden when on; "Waking the dock…" while it comes out of standby (opening the app wakes it
+   within ~30 s); "Dock offline" when nothing has arrived. */
+let dockPower = null;
+function setDock(online, power) {
+  dockPower = power || null;
+  const b = $('dockBadge');
+  const waking = online && power && (power.waking || (power.desired === 'on' && power.reported === 'standby'));
+  b.hidden = online && !waking;
+  b.textContent = waking ? 'Waking the dock…' : 'Dock offline';
+}
 
 function view(...children) { $('view').replaceChildren(...children.flat().filter((c) => c != null && c !== false)); }
 
@@ -311,30 +322,150 @@ function conditionsLine(c) {
 async function renderToday() {
   const [today, current, products] = await Promise.all([api('/api/today'), api('/api/sessions/current'), api('/api/products')]);
   learnBrands(products);
-  setDock(current.dock_online);
+  setDock(current.dock_online, current.dock_power);
   const running = current.session;
+  // A routine at a glance: product photos, how long it takes, one button. Names (and why some products were
+  // left out) are one tap away; the routine itself shows one product at a time.
+  // The routine for this time of day is the big card with a big Start button (morning until 3 pm, then
+  // evening); a running routine always is. The other one is a single compact row.
+  const hour = new Date().getHours();
+  const now = running ? running.routine : hour >= 4 && hour < 15 ? 'AM' : 'PM';
   const block = (routine, label) => {
     const steps = today[routine];
+    const big = routine === now;
     const out = today[`${routine}_left_out`] || [];
     const isRunning = running && running.routine === routine;
-    return h('div', { class: 'block' },
+    const done = !isRunning && today.history?.today?.[routine];
+    if (done) {
+      const at = new Date(done.ended_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+      if (!big) {
+        return h('div', { class: 'block routine-card routine-compact' },
+          h('span', { class: 'done-mark small', 'aria-hidden': 'true' }, '✓'),
+          h('div', { class: 'grow' }, h('h2', {}, `${label} complete`), h('span', { class: 'muted' }, `Finished at ${at}`)));
+      }
+      return h('div', { class: 'block routine-card routine-done' },
+        h('div', { class: 'done-mark', 'aria-hidden': 'true' }, '✓'),
+        h('h2', {}, `${label} complete`),
+        h('p', { class: 'muted' }, `Finished at ${at}, ${done.done} of ${done.total} products.`),
+        h('div', { class: 'actions' }, h('button', { class: 'link', disabled: !!running || !steps.length,
+          onclick: (e) => startRoutine(routine, e.currentTarget) }, 'Do it again')));
+    }
+    const minutes = Math.max(1, Math.round(steps.reduce((t, st) => t + 45 + (st.timer_seconds || 0), 0) / 60));
+    if (!big) {
+      return h('div', { class: 'block routine-card routine-compact' },
+        h('div', { class: 'grow' }, h('h2', {}, label),
+          h('span', { class: 'muted' }, steps.length ? `${steps.length} products, about ${minutes} min` : 'Nothing scheduled')),
+        h('button', { class: 'small', disabled: !steps.length || !!running,
+          onclick: (e) => startRoutine(routine, e.currentTarget) }, 'Start'));
+    }
+    return h('div', { class: 'block routine-card routine-hero' },
       h('div', { class: 'block-head' }, h('h2', {}, label),
-        h('span', { class: 'muted' }, today[`${routine}_mode`] === 'auto' ? 'Chosen for today' : 'Your plan')),
-      steps.length ? steps.map(stepLine)
+        steps.length ? h('span', { class: 'muted' }, `${steps.length} products, about ${minutes} min`) : null),
+      steps.length ? h('div', { class: 'thumb-row' }, steps.map((st) => thumb(st.bottle)))
         : h('p', { class: 'empty' }, today[`${routine}_mode`] === 'auto'
-          ? 'Nothing suits this routine yet. Add products in Products.' : 'Nothing scheduled. Add products to this routine in Plan.'),
-      out.length ? h('details', { class: 'left-out' }, h('summary', {}, `Not today (${out.length})`),
-        out.map((o) => h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { class: 'name' }, o.bottle.name),
-          h('div', { class: 'sub' }, o.reason))))) : null,
+          ? 'Nothing suits this routine yet. Add products on the Shelf.' : 'Nothing scheduled. Add products to this routine in Plan.'),
+      steps.length ? h('details', { class: 'left-out' }, h('summary', {}, 'See products'),
+        h('ol', { class: 'mini-list' }, steps.map((st) => h('li', {}, tidy(st.bottle.name)))),
+        out.length ? h('p', { class: 'sub' }, `Not today: ${out.map((o) => tidy(o.bottle.name)).join(', ')}`) : null) : null,
       h('div', { class: 'actions' },
-        isRunning ? h('button', { class: 'primary', onclick: () => show('routine') }, 'Resume routine')
-          : h('button', { class: 'primary', disabled: !steps.length || !!running,
+        isRunning ? h('button', { class: 'primary big', onclick: () => show('routine') }, 'Continue routine')
+          : h('button', { class: 'primary big', disabled: !steps.length || !!running,
             onclick: (e) => startRoutine(routine, e.currentTarget) }, `Start ${label.toLowerCase()}`)));
   };
   const date = new Date(`${today.local_date}T12:00:00`);
   view(h('p', { class: 'muted' }, date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })),
     conditionsLine(today.conditions),
-    block('AM', 'Morning routine'), block('PM', 'Evening routine'), await scaleBlock());
+    ...(now === 'AM' ? [block('AM', 'Morning routine'), block('PM', 'Evening routine')]
+      : [block('PM', 'Evening routine'), block('AM', 'Morning routine')]),
+    weekGrid(today.history), await skinDiary(), await scaleBlock());
+}
+
+/* Face photos are private: fetched with the key (an <img src> can't send it) and shown from a blob URL. */
+const photoCache = new Map();
+function facePhoto(photo, cls = 'face-photo') {
+  const img = h('img', { class: cls, alt: `${photo.kind === 'after' ? 'After' : 'Before'} photo, ${photo.local_date}` });
+  const load = photoCache.get(photo.url) || fetch(photo.url, { headers: { 'X-API-Key': apiKey } })
+    .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(r.status)))).then((b) => URL.createObjectURL(b));
+  photoCache.set(photo.url, load);
+  load.then((u) => { img.src = u; }).catch(() => { photoCache.delete(photo.url); img.classList.add('missing'); });
+  return img;
+}
+
+function photoPair(pair) {
+  if (!pair.before && !pair.after) return null;
+  return h('div', { class: 'photo-pair' }, ['before', 'after'].map((k) => h('figure', {},
+    pair[k] ? facePhoto(pair[k]) : h('div', { class: 'face-photo missing' }, 'Not taken'),
+    h('figcaption', { class: 'muted' }, k === 'before' ? 'Before' : 'After'))));
+}
+
+/* Skin diary: one photo per day (the morning "before", bare skin, else whatever there is), newest first.
+   Tap a day to see that day's before and after. Photos stay on the laptop; this switch turns them off. */
+async function skinDiary() {
+  let data;
+  try { data = await api('/api/photos?days=60'); } catch (e) { return null; }
+  photosOn = data.enabled;
+  const byDay = new Map();
+  for (const p of data.photos) {
+    const rank = (p.routine === 'AM' ? 0 : 2) + (p.kind === 'before' ? 0 : 1);
+    const cur = byDay.get(p.local_date);
+    if (!cur || rank < cur.rank) byDay.set(p.local_date, { ...p, rank });
+  }
+  const days = [...byDay.values()].slice(0, 30);
+  const viewer = h('div', { class: 'diary-viewer' });
+  const open = (p) => {
+    const same = data.photos.filter((x) => x.session_id === p.session_id);
+    const pair = Object.fromEntries(same.map((x) => [x.kind, x]));
+    const date = new Date(`${p.local_date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+    viewer.replaceChildren(h('p', { class: 'sub' }, `${date}, ${p.routine === 'AM' ? 'morning' : 'evening'}`), photoPair(pair),
+      h('div', { class: 'actions' }, h('button', { class: 'link', type: 'button', onclick: async () => {
+        if (!confirm('Delete this day’s photos?')) return;
+        for (const x of same) await api(`/api/photos/${x.id}`, { method: 'DELETE' }).catch(() => {});
+        show('today');
+      } }, 'Delete these photos')));
+  };
+  const toggle = h('input', { type: 'checkbox', id: 'photosOn', checked: data.enabled || undefined });
+  toggle.addEventListener('change', async () => {
+    try { const r = await api('/api/photos/settings', { method: 'PUT', body: { enabled: toggle.checked } }); photosOn = r.enabled; toast(r.enabled ? 'Photos on' : 'Photos off'); }
+    catch (e) { toast(e.message); toggle.checked = !toggle.checked; }
+  });
+  return h('div', { class: 'block' },
+    h('div', { class: 'block-head' }, h('h2', {}, 'Skin diary'),
+      days.length ? h('span', { class: 'muted' }, `${days.length} day${days.length === 1 ? '' : 's'}`) : null),
+    days.length ? h('div', { class: 'diary-strip' }, days.map((p) => h('button', { type: 'button', class: 'diary-day', onclick: () => open(p),
+      'aria-label': `Photos from ${p.local_date}` }, facePhoto(p, 'face-thumb'),
+      h('span', {}, new Date(`${p.local_date}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })))))
+      : h('p', { class: 'empty' }, data.enabled ? 'Your routine takes a before and after photo by itself. They appear here, one a day.' : 'Photos are off.'),
+    viewer,
+    h('label', { class: 'check-row', for: 'photosOn' }, toggle, ' Take before and after photos (kept on your laptop only)'));
+}
+
+/* Routines finished per day, like a contribution graph: one column per week (Mon at the top), darker when
+   both routines were done that day. */
+function weekGrid(hist) {
+  if (!hist?.grid?.length) return null;
+  const cells = hist.grid;
+  const first = new Date(`${cells[0].date}T12:00:00`);
+  const pad = (first.getDay() + 6) % 7;                 // Monday = 0
+  const all = [...Array(pad).fill(null), ...cells];
+  const weeks = [];
+  for (let i = 0; i < all.length; i += 7) weeks.push(all.slice(i, i + 7));
+  const label = (c) => {
+    const d = new Date(`${c.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+    const which = c.AM && c.PM ? 'morning and evening' : c.AM ? 'morning' : c.PM ? 'evening' : 'no routines';
+    return `${d}: ${which}`;
+  };
+  const todayIso = cells[cells.length - 1].date;
+  return h('div', { class: 'block' },
+    h('div', { class: 'block-head' }, h('h2', {}, 'Your routines'),
+      h('span', { class: 'muted' }, `${hist.week_done} of ${hist.week_possible} this week`)),
+    h('div', { class: 'streak-grid', role: 'img', 'aria-label': `Routines done over the last ${Math.round(cells.length / 7)} weeks` },
+      weeks.map((w) => h('div', { class: 'streak-week' }, w.map((c) => c
+        ? h('span', { class: `streak-cell n${c.count}${c.date === todayIso ? ' today' : ''}`, title: label(c) })
+        : h('span', { class: 'streak-cell blank' }))))),
+    h('p', { class: 'sub streak-key' },
+      hist.streak_days > 1 ? `${hist.streak_days}-day streak. ` : '',
+      h('span', { class: 'streak-cell n0' }), ' none ', h('span', { class: 'streak-cell n1' }), ' one ',
+      h('span', { class: 'streak-cell n2' }), ' both'));
 }
 
 /* Load cell: live weight and the grams used each time the bottle on the scale was lifted and put back. */
@@ -399,8 +530,23 @@ function scaleSetup(w) {
     run('/api/scale/calibrate', { grams: g }, `Calibrating with ${g} g: keep it still on the pad…`);
   } }, 'Calibrate');
   buttons.push(zero, calibrate);
+  // Dock power: automatic (awake at routine times and while the app is open, else standby), or fixed
+  const POWER_LABELS = { auto: 'Automatic', on: 'Always on', standby: 'Standby' };
+  const powerNote = h('p', { class: 'sub', role: 'status' });
+  const describe = (p) => {
+    const now = p.reported === 'standby' ? 'on standby (temperature only)' : p.reported === 'on' ? 'on' : 'not connected';
+    powerNote.textContent = `The dock is ${now}. Automatic keeps it on at routine times (6–11 am, 7 pm–midnight) and while this app is open, and on standby otherwise.`;
+  };
+  const powerSelect = h('select', { id: 'dockPower', 'aria-label': 'Dock power' },
+    Object.entries(POWER_LABELS).map(([v, label]) => h('option', { value: v }, label)));
+  powerSelect.addEventListener('change', async () => {
+    try { describe(await api('/api/dock/power', { method: 'PUT', body: { setting: powerSelect.value } })); toast('Dock power: ' + POWER_LABELS[powerSelect.value]); }
+    catch (e) { toast(e.message); }
+  });
+  api('/api/dock/power').then((p) => { powerSelect.value = p.setting; describe(p); }).catch(() => {});
   return h('details', { class: 'details', open: uncalibrated || undefined },
-    h('summary', {}, uncalibrated ? 'Set up the scale' : 'Zero or recalibrate'),
+    h('summary', {}, uncalibrated ? 'Set up the scale' : 'Zero, recalibrate or power'),
+    h('label', { for: 'dockPower' }, 'Dock power'), powerSelect, powerNote,
     h('p', { class: 'sub' }, 'Zero: take everything off the pad, then tap Zero. The scale also re-zeroes itself when the empty pad drifts.'),
     h('div', { class: 'actions' }, zero),
     h('p', { class: 'sub' }, 'Calibrate (once): zero first. Then put something of known mass on the pad, enter its mass and tap Calibrate.'),
@@ -410,224 +556,371 @@ function scaleSetup(w) {
 }
 
 async function startRoutine(routine, button) {
-  if (button) { button.disabled = true; button.textContent = 'Starting your routine…'; }
+  // The guide opens straight away (this tap also lets the phone start the camera), then the routine starts.
+  Guide.open({ onEnd: abandon });
+  api('/api/photos?days=1').then((p) => { photosOn = p.enabled; }).catch(() => {});
+  Guide.update({ stepId: null, index: 0, total: 1, statuses: ['pending'], name: '', title: 'Starting your routine',
+    status: 'Choosing today’s products…', kind: 'busy' });
+  if (button) button.disabled = true;
   try {
     const r = await api('/api/sessions', { method: 'POST', body: { routine, event_id: uuid() } });
     endedSession = null;
     lastSession = r.session;
     show('routine');
   } catch (e) {
+    Guide.close();
     toast(e.message);
-    if (button) { button.disabled = false; button.textContent = `Start ${routine === 'AM' ? 'morning' : 'evening'} routine`; }
+    if (button) button.disabled = false;
   }
 }
 
 /* ---------- Routine ---------- */
 
-let liveEl = null;            // the dose card on the Routine screen, updated every poll
-
 async function renderRoutine() {
   const current = await api('/api/sessions/current');
-  setDock(current.dock_online);
+  setDock(current.dock_online, current.dock_power);
   drawRoutine(current.session, current.dock_online);
   startPolling(async () => {
     const c = await api('/api/sessions/current');
-    setDock(c.dock_online);
+    setDock(c.dock_online, c.dock_power);
+    if (finishing) return;
     if (!c.session && lastSession && !endedSession) {
-      endedSession = { ...lastSession, outcome: 'ended' };
+      // ended on the server (e.g. the last step completed itself): fetch how it ended, then finish
+      const ended = await api(`/api/sessions/${lastSession.session_id}`).then((r) => r.session).catch(() => null);
+      return finishRoutine(ended || { ...lastSession, outcome: 'ended' });
     }
-    if (c.session?.revision !== lastSession?.revision || c.session?.session_id !== lastSession?.session_id
-        || !c.session) drawRoutine(c.session, c.dock_online);
-    else if (liveEl && c.session.current) { lastSession = c.session; renderLive(liveEl, c.session.current); }
+    if (!c.session) return drawRoutine(null);
+    lastSession = c.session;
+    const cur = c.session.current;
+    if (cur && tagWaived.has(cur.step_id) && cur.live?.returned && !cur.applied_at) applyStep();
+    if (Guide.isOpen()) Guide.update(guideDesc(c.session));
   }, 1000);
 }
 
-function strip(position, cls) {
-  return h('div', { class: 'strip', 'aria-hidden': 'true' },
-    Array.from({ length: LED_COUNT }, (_, i) => h('span', { class: `led${i === position ? ` on ${cls}` : ''}` })));
-}
-
-function tapBanner(s) {
-  const t = s.last_tap;
-  if (!t) return null;
-  if (t.result === 'match') {
-    // only while it still describes this step
-    return s.current.selected && t.bottle?.bottle_id === s.current.bottle.bottle_id
-      ? h('div', { class: 'banner match' }, `Recognised ${t.bottle.name}.`) : null;
-  }
-  if (Date.now() - new Date(t.at).getTime() > 15000) return null;
-  if (t.result === 'wrong') {
-    return h('div', { class: 'banner wrong' }, `That's ${t.bottle.name} — this step is ${s.current.bottle.name}.`);
-  }
-  return h('div', { class: 'banner unknown' }, 'Unknown tag. Pair it in Products first.');
-}
-
-/* One instruction at a time for the current product, from what the scale pad says: where the bottle is and
-   how much has come out. The heading is what to do now; the status line is what the system sees. */
-function renderLive(el, c) {
+/* What to do with the bottle right now, from the scale pad: one instruction and one status line.
+   manual: the scale can't tell, so the user taps Ready. No weights on screen. */
+function doseText(c, s) {
   const live = c.live || { state: 'no_data' };
-  const target = c.target_g;
-  const got = live.dispensed_g || 0;
-  const NOISE_G = 0.1;                // the pad wobbles by a few hundredths: not a dose until it's put back
-  const pct = target ? Math.min(150, (100 * got) / target) : 0;
   const name = tidy(c.bottle.name);
-  const amount = target ? `about ${fmtG(target)}` : 'your usual amount';
-  let todo, status, kind = '';
-  const camera = !!c.coverage?.needed;
-  const manual = camera ? `Dispense ${amount}, then tap Apply` : `Dispense ${amount}, apply it, then tap Applied`;
+  const amount = c.target_g ? `about ${fmtG(c.target_g)}` : 'your usual amount';
+  const NOISE_G = 0.1;                // the pad wobbles by a few hundredths: not a dose until it's put back
+  const got = live.dispensed_g || 0;
   switch (live.state) {
     case 'no_data':
-      todo = manual;
-      status = `The scale isn’t sending readings, so tap ${camera ? 'Apply' : 'Applied'} yourself.`; kind = 'warn'; break;
-    case 'uncalibrated':
-      todo = manual;
-      status = `The scale isn’t calibrated yet (set it up on Today), so tap ${camera ? 'Apply' : 'Applied'} yourself.`; kind = 'warn'; break;
-    case 'empty':
-      todo = `Put the ${name} on the scale`;
-      status = 'Waiting for the bottle…'; kind = 'busy'; break;
-    case 'lifted':
-      todo = `Dispense ${amount}, then put the bottle back on the scale`;
-      status = got >= NOISE_G ? `Bottle lifted: ${fmtG(got)} so far…` : 'Bottle lifted…'; kind = 'busy'; break;
-    default:
-      if (!live.returned && got < NOISE_G) {
-        todo = `Lift the ${name} and dispense ${amount}`;
-        status = `On the scale: ${fmtG(live.current_g)}. Lift it, or pump it on the pad.`;
-      } else if (!live.returned) {
-        todo = 'Keep the bottle still on the scale';
-        status = 'Weighing what you used…'; kind = 'busy';
-      } else {
-        todo = camera ? 'Tap Apply to start' : 'Apply it, then tap Applied';
-        kind = 'ok';
-        if (!target) status = `Dispensed ${fmtG(got)}.`;
-        else if (got < 0.7 * target) { status = `Dispensed ${fmtG(got)}: a little less than usual.`; kind = 'warn'; }
-        else if (got > 1.4 * target) { status = `Dispensed ${fmtG(got)}: more than you need.`; kind = 'warn'; }
-        else status = `Dispensed ${fmtG(got)}: about right.`;
+      // the dock is coming out of standby: the scale is back within ~30 s
+      if (dockPower && (dockPower.waking || (dockPower.desired === 'on' && dockPower.reported === 'standby'))) {
+        return { todo: `Put the ${name} on the scale`, status: 'Waking the scale…', kind: 'busy' };
       }
+      // falls through
+    case 'uncalibrated':
+      return { todo: `Dispense ${amount} into your hand`, status: 'Then start spreading; the view follows you.', manual: true };
+    case 'empty':
+      return { todo: `Put the ${name} on the scale`, status: 'Waiting for the bottle…', kind: 'busy' };
+    case 'occupied': {
+      // something has been on the pad since before this step: the last product, or a pad that has drifted
+      const prev = s && s.steps.slice(0, s.index).reverse().find((st) => st.status === 'completed');
+      if (prev) {
+        return { todo: `Take the ${tidy(prev.name)} off the scale`, status: `Then put the ${name} on.` };
+      }
+      return { todo: 'Take everything off the scale', status: 'Already empty? Zero the scale.', zero: true };
+    }
+    case 'lifted':
+      return { todo: `Dispense ${amount}, then put the bottle back`, status: 'Bottle lifted…', kind: 'busy' };
+    default:
+      if (!live.returned && got < NOISE_G) return { todo: `Dispense ${amount}`, status: 'Lift the bottle, or pump it on the scale.' };
+      if (!live.returned) return { todo: 'Keep the bottle still on the scale', status: 'Weighing…', kind: 'busy' };
+      return { todo: 'Spread it on', status: 'Measured.', kind: 'ok' };
   }
-  const head = el.querySelector('.instruction');
-  if (head.textContent !== todo) head.textContent = todo;
-  const fill = el.querySelector('.gauge-fill');
-  fill.style.width = `${(pct / 150) * 100}%`;
-  fill.classList.toggle('over', target != null && got > 1.4 * target);
-  el.querySelector('.gauge-text').textContent = target ? `${fmtG(got)} of ${fmtG(target)}` : fmtG(got);
-  setStatusLine(el.querySelector('.live-status'), status, kind);
+}
+
+/* Before/after photos: the guide takes them (static/guide.js); this sends them to the laptop. */
+async function sendPhoto(sessionId, kind, blob, quality) {
+  if (!photosOn) return;
+  await api(`/api/sessions/${sessionId}/photos/${kind}?quality=${encodeURIComponent(JSON.stringify(quality || {}))}`,
+    { method: 'POST', raw: blob });
+}
+function photoAsk(s, kind, onDone) {
+  return photosOn ? { kind, key: `${s.session_id}-${kind}`, oval: true, onDone,
+    onPhoto: (b, q) => sendPhoto(s.session_id, kind, b, q) } : null;
+}
+// The before photo is the routine's first stage; taken or skipped, it is not asked for again in this routine.
+function beforeDone(s, set) {
+  const key = `skincare-photo-before-${s.session_id}`;
+  if (set) { sessionStorage.setItem(key, '1'); refreshGuide(); }
+  return sessionStorage.getItem(key) === '1';
+}
+
+/* The routine is over: a finished one ends with "… routine complete" and the after photo (the oval stage, as
+   long as it takes; Skip photo to leave), then the summary. Ended early: straight to the summary. */
+function finishRoutine(session) {
+  endedSession = session; lastSession = null;
+  const done = ['complete', 'partial'].includes(session.outcome);
+  if (!done || !photosOn || !Guide.isOpen()) { Guide.close(); return drawSummary(session); }
+  if (finishing === session.session_id) return;
+  finishing = session.session_id;
+  let over = false;
+  const end = () => { if (over) return; over = true; finishing = null; Guide.close(); drawSummary(session); };
+  const which = session.routine === 'PM' ? 'Evening' : 'Morning';
+  Guide.update({ stepId: `after-${session.session_id}`, index: session.total - 1, total: session.total,
+    statuses: session.steps.map((st) => st.status), name: `${which} routine complete`, thumb: null,
+    title: 'After photo: line your face up with the oval', status: 'Look straight at the camera; it takes the photo by itself.',
+    photo: photoAsk(session, 'after', end), next: 'Then: your summary', phases: onePhase('photo', 'Photo'),
+    link: { label: 'Skip photo', run: async () => end() } });
+}
+
+/* Before the first product: wash hands (AAD: "wash your hands first", so oil and bacteria aren't moved onto
+   the face). A 20-second countdown that moves on by itself; putting the bottle on the scale also moves on. */
+const WASH_S = 20;
+function washState(s) {
+  const key = `skincare-wash-${s.session_id}`;
+  let v = sessionStorage.getItem(key);
+  if (!v) { v = String(Date.now() + WASH_S * 1000); sessionStorage.setItem(key, v); }
+  return { key, end: Number(v) };
+}
+function washDone(s) {
+  sessionStorage.setItem(washState(s).key, '0');
+  if (Guide.isOpen() && lastSession) Guide.update(guideDesc(lastSession));
+}
+
+/* Stages kept on the phone (they survive a reload). Actions (wash hands, wet the face, rinse, pat dry) take as
+   long as they take: no countdown, they end with a thumbs-up (or the link). Only skincare times are counted
+   down: the massage of a wash-off product (MASSAGE_S) and the absorb wait. (2026-12-21 test video: the cleanser
+   was never rinsed off and had no massage time; the user asked that actions not be time-limited.) */
+const RINSE_S = 30, PAT_S = 10, WET_S = 10, MASSAGE_S = 60, TAG_WAIT_MS = 8000;
+function stageGet(key) { try { return JSON.parse(sessionStorage.getItem(key)); } catch (e) { return null; } }
+function stageSet(key, v) { sessionStorage.setItem(key, JSON.stringify(v)); }
+function refreshGuide() { if (Guide.isOpen() && lastSession) Guide.update(guideDesc(lastSession)); }
+function rinseState(prev, wetNext) {
+  const key = `skincare-rinse-${prev.step_id}`;
+  let v = stageGet(key);
+  if (!v) { v = { phase: 'rinse', end: Date.now() + RINSE_S * 1000 }; stageSet(key, v); }
+  const next = () => {
+    const cur = stageGet(key) || v;
+    stageSet(key, cur.phase === 'rinse' && !wetNext ? { phase: 'pat', end: Date.now() + PAT_S * 1000 } : { phase: 'done', end: 0 });
+    refreshGuide();
+  };
+  return { ...v, next };
+}
+function wetState(c) {
+  const key = `skincare-wet-${c.step_id}`;
+  let v = stageGet(key);
+  if (!v) { v = { end: Date.now() + WET_S * 1000 }; stageSet(key, v); }
+  return { ...v, done: () => { stageSet(key, { end: 0 }); refreshGuide(); } };
+}
+function massageEnd(c) {
+  const key = `skincare-massage-${c.step_id}`;
+  let v = stageGet(key);
+  if (!v) { v = { end: Date.now() + MASSAGE_S * 1000 }; stageSet(key, v); }
+  return v.end;
+}
+// NFC: a bottle whose tag wasn't read can still be used ("Use it anyway" / thumbs-up); then the dose counts
+// when it's put back, as it would with the tag
+const tagWaived = new Set();
+const onPadSince = new Map();
+function waiveTag(c) {
+  tagWaived.add(c.step_id);
+  if (c.live?.returned) return applyStep();
+  refreshGuide();
+}
+function zeroScale() {
+  return api('/api/scale/zero', { method: 'POST' })
+    .then(() => toast('Zeroing: keep the pad empty and still…')).catch((e) => toast(e.message));
+}
+
+/* What the skin should be like before this product (one short line, or null). Rinsing and wetting are stages. */
+function skinPrep(s) {
+  const c = s.current, prev = s.steps[s.index - 1];
+  const want = c.skin?.state;
+  if (want === 'dry') return { status: prev ? 'This one goes on fully dry skin.' : 'Your face should be clean and completely dry.' };
+  if (want === 'damp') return { status: prev ? 'A light mist of water first helps it hold moisture.' : 'Splash a little water on your face first; it goes on slightly damp skin.' };
+  return null;
+}
+
+/* What kind of moment this is, for the icon strip at the top of the guide's card: a product goes
+   scan (NFC tag, when it has one) → weigh (the scale) → apply (spreading) → wait (absorbing, when it has one);
+   the moments around products are a single chip (photo, or prep: wash, wet, rinse, pat). */
+function phaseStrip(c, now) {
+  const keys = [];
+  if (c.tag?.paired) keys.push('scan');
+  keys.push('weigh', 'apply');
+  if (c.timer_seconds > 0 && c.application?.kind !== 'rinse_off') keys.push('wait');
+  if (now === 'scan' && !keys.includes('scan')) now = 'weigh';
+  const at = keys.indexOf(now);
+  return keys.map((key, i) => ({ key, state: i < at ? 'done' : i === at ? 'now' : 'todo' }));
+}
+const onePhase = (key, label) => [{ key, label, state: 'now' }];
+
+/* One moment of the routine for the guided view (static/guide.js). */
+function guideDesc(s) {
+  const d = guideDescInner(s);
+  if (!d.phases) d.phases = phaseStrip(s.current, d.phase || 'weigh');
+  return d;
+}
+function guideDescInner(s) {
+  const c = s.current;
+  const productType = c.coverage?.needed ? c.coverage.product_type : null;
+  const base = { stepId: c.step_id, index: s.index, total: s.total, statuses: s.steps.map((st) => st.status),
+    name: tidy(c.bottle.name), thumb: thumb(c.bottle, 'thumb'), productType };
+  const camera = !!c.coverage?.needed;
+  const next = s.steps[s.index + 1];
+  const live = c.live?.state || 'no_data';
+  // hand washing, once, before the first product (skipped as soon as the bottle is lifted or dispensed)
+  // before photo: the first stage of a routine (an oval to line the face up with; taken by itself)
+  if (s.index === 0 && !c.applied_at && !c.live?.returned && photosOn && !beforeDone(s)) {
+    return { ...base, productType: null, stepId: `photo-before-${s.session_id}`, name: 'Before photo', thumb: null,
+      title: 'Before photo: line your face up with the oval', status: 'Look straight at the camera; it takes the photo by itself.',
+      photo: photoAsk(s, 'before', () => beforeDone(s, true)), next: 'Then: wash your hands', phases: onePhase('photo', 'Photo'),
+      link: { label: 'Skip photo', run: async () => beforeDone(s, true) } };
+  }
+  const wash = washState(s);
+  if (s.index === 0 && !c.applied_at && wash.end > 0 && !['lifted', 'on_pad'].includes(live) && !c.live?.returned) {
+    const done = async () => washDone(s);
+    return { ...base, productType: null, stepId: `wash-${s.session_id}`, name: 'Before you start', thumb: null,
+      title: 'Wash your hands with soap and water', status: 'Scrub for at least 20 seconds, then dry them on a clean towel.',
+      next: `Next: ${tidy(c.bottle.name)}`, phases: onePhase('prep', 'Wash'),
+      link: { label: 'Done washing', run: done }, thumbsUp: { label: 'Done washing', run: done } };
+  }
+  // after a wash-off product: rinse it off, then pat dry (or leave damp) for this one
+  const prev = s.steps[s.index - 1];
+  if (prev && prev.rinse_off && prev.status === 'completed' && !c.applied_at && !c.live?.returned) {
+    const want = c.skin?.state;
+    const r = rinseState(prev, want === 'wet');          // next one goes on wet skin: no patting dry
+    const stage = { ...base, productType: null, thumb: null, name: tidy(prev.name),
+      phases: onePhase('prep', r.phase === 'rinse' ? 'Rinse' : 'Pat dry'),
+      link: { label: r.phase === 'rinse' ? 'Done rinsing' : 'Done', run: async () => r.next() },
+      thumbsUp: { label: r.phase === 'rinse' ? 'Done rinsing' : 'Done', run: async () => r.next() } };
+    if (r.phase === 'rinse') {
+      return { ...stage, stepId: `rinse-${prev.step_id}`, title: 'Rinse it off with lukewarm water',
+        status: `Splash your face until all the ${tidy(prev.name)} is gone.`,
+        next: want === 'wet' ? `Next: ${tidy(c.bottle.name)}` : want === 'damp' ? 'Then: pat lightly' : 'Then: pat dry' };
+    }
+    if (r.phase === 'pat') {
+      return { ...stage, stepId: `pat-${prev.step_id}`,
+        title: want === 'damp' ? 'Pat lightly with a clean towel' : 'Pat your face dry with a clean towel',
+        status: want === 'damp' ? `Leave it a little damp: the ${tidy(c.bottle.name)} goes on damp skin.`
+          : want === 'dry' ? `Completely dry: the ${tidy(c.bottle.name)} goes on dry skin.` : 'Don’t rub; just press the towel.',
+        next: `Next: ${tidy(c.bottle.name)}` };
+    }
+  }
+  // a wash-off product goes on wet skin: wet the face first (its own moment, so it isn't missed)
+  const justRinsed = prev && prev.rinse_off && prev.status === 'completed';
+  if (c.skin?.state === 'wet' && !justRinsed && !c.applied_at && live !== 'lifted' && !c.live?.returned) {
+    const w = wetState(c);
+    if (w.end > 0) {
+      const done = async () => w.done();
+      return { ...base, productType: null, stepId: `wet-${c.step_id}`, title: 'Wet your face with lukewarm water',
+        status: `Splash it a few times. The ${tidy(c.bottle.name)} goes on wet skin.`,
+        next: `Next: ${tidy(c.bottle.name)}`, phases: onePhase('prep', 'Wet'),
+        link: { label: 'Done', run: done }, thumbsUp: { label: 'Done', run: done } };
+    }
+  }
+  if (c.applied_at && camera && !c.coverage.done) {
+    const rinse = c.application?.kind === 'rinse_off';
+    // wash-off products: massage for a full minute (a countdown); the spreading can't finish by itself before it
+    return { ...base, phase: 'apply', spread: { productType: c.coverage.product_type, rinse, massageEnd: rinse ? massageEnd(c) : 0,
+      onDone: (data) => sendCoverage(s, c, data) },
+      timer: rinse ? { end: massageEnd(c), onEnd: () => {} } : null };
+  }
+  if (c.applied_at && c.wait_until) {
+    const skip = () => resolve('complete');
+    return { ...base, phase: 'wait', title: 'Leave it to absorb', status: c.auto_applied && !camera ? 'Spread it on now.' : 'No need to rub it in further.',
+      timer: { end: new Date(c.wait_until).getTime(), onEnd: () => resolve('complete') },
+      next: next ? `Next: ${tidy(next.name)}` : 'Last step', link: { label: 'Skip wait', run: skip },
+      thumbsUp: { label: 'Skip the wait', run: skip } };
+  }
+  if (c.applied_at) {         // applied, no camera and no wait: the server completes it; show it briefly
+    return { ...base, phase: 'apply', title: 'Spread it on', status: 'Moving to the next step…', kind: 'busy' };
+  }
+  const d = doseText(c, s);
+  let title = d.todo, status = d.status, kind = d.kind || '';
+  let link = d.zero ? { label: 'Zero the scale', run: zeroScale }
+    : { label: c.required ? 'Skip this product' : 'Skip (optional)', run: () => resolve('skip') };
+  // thumbs-up moves on (applied by hand); not while the bottle is in the hand, where a grip can look like one
+  let thumbsUp = live === 'lifted' ? null : { label: 'Move on', run: applyStep };
+  if (['on_pad', 'lifted'].includes(live)) { if (!onPadSince.has(c.step_id)) onPadSince.set(c.step_id, Date.now()); }
+  const onPadMs = onPadSince.has(c.step_id) ? Date.now() - onPadSince.get(c.step_id) : 0;
+  // before the bottle is touched: what the skin should be like for this product (rinse, pat dry, damp)
+  const prep = ['empty', 'no_data', 'uncalibrated'].includes(live) ? skinPrep(s) : null;
+  if (prep) { status = prep.status; kind = ''; }
+  // NFC: is the bottle on the pad this step's? (wrong one, unread tag, or a tick when it's recognised)
+  const tag = c.tag || {};
+  if (tag.paired && !tagWaived.has(c.step_id) && !d.manual && live !== 'occupied') {
+    const name = tidy(c.bottle.name);
+    if (tag.result === 'wrong' && tag.bottle) {
+      title = `That’s the ${tidy(tag.bottle.name)}`; status = `Put the ${name} on the scale instead.`; kind = 'warn';
+      thumbsUp = null;                     // never "move on" with the wrong bottle
+    } else if (tag.result === 'unknown') {
+      title = 'That bottle isn’t on your shelf'; status = `Put the ${name} on the scale instead.`; kind = 'warn';
+      thumbsUp = null;
+    } else if (!tag.result && (c.live?.returned || (live === 'on_pad' && onPadMs > TAG_WAIT_MS))) {
+      title = c.live?.returned ? `Was that the ${name}?` : 'Can’t read its tag';
+      status = c.live?.returned ? 'Its tag wasn’t read. Use it anyway if it was.'
+        : 'Turn the bottle so its sticker sits over the reader, or use it anyway.';
+      kind = 'warn';
+      link = { label: 'Use it anyway', run: async () => waiveTag(c) };
+      thumbsUp = { label: 'Use it anyway', run: async () => waiveTag(c) };
+    } else if (tag.result === 'match' && live === 'on_pad' && !c.live?.returned && kind !== 'busy') {
+      status = `Recognised. ${status}`; kind = 'ok';
+    }
+  }
+  // scan: the bottle still has to be recognised by its tag (not yet put down, wrong, unknown or unread);
+  // weigh: recognised (or waived, or no tag), the scale measures the dose
+  const scanning = tag.paired && !tagWaived.has(c.step_id) && tag.result !== 'match' && !d.manual
+    && !['occupied', 'lifted'].includes(live) && !c.live?.returned;
+  return { ...base, title, status, kind, phase: scanning ? 'scan' : 'weigh',
+    // scale offline: the camera sees the fingertips reach the face and moves on; Ready only without tracking
+    onTouchFace: d.manual && camera ? applyStep : null,
+    action: d.manual ? { label: 'Ready', run: applyStep, withoutTracking: camera } : null,
+    link, thumbsUp };
 }
 
 function drawRoutine(s, dockOnline) {
-  clearInterval(tickTimer);
-  liveEl = null;
   if (!s) {
     lastSession = null;
+    Guide.close();
     if (endedSession) return drawSummary(endedSession);
     return view(h('div', { class: 'block' }, h('h2', {}, 'No routine running'),
       h('p', { class: 'muted' }, 'Start your morning or evening routine from Today.'),
       h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => show('today') }, 'Go to Today'))));
   }
   lastSession = s;
-  const c = s.current;
-  const waiting = !!c.applied_at && !!c.wait_until;
-  // Apply camera: after dispensing and before the absorb wait, for face products
-  const applying = !!c.applied_at && !!c.coverage?.needed && !c.coverage.done;
-  if (s.steps.some((st, i) => i >= s.index) && c.coverage?.needed) window.ApplyCamera?.preload();
-  if (applying && window.ApplyCamera) {
-    ApplyCamera.open({ stepId: c.step_id, productType: c.coverage.product_type, productName: tidy(c.bottle.name),
-      stepLabel: `Step ${s.index + 1} of ${s.total}`, onDone: (data) => sendCoverage(s, c, data) });
-  } else if (window.ApplyCamera && ApplyCamera.openFor()) ApplyCamera.close();
-  let card;
-  if (applying) {
-    card = h('div', { class: 'block dose-card' },
-      h('h2', { class: 'instruction' }, 'Spread it on with the camera'),
-      statusLine('The camera closes when you tap Done.', 'busy'));
-  } else if (!waiting) {
-    // Dispense: target amount and the live reading from the scale pad
-    liveEl = h('div', { class: 'block dose-card' },
-      h('h2', { class: 'instruction', 'aria-live': 'polite' }),
-      h('p', {}, c.target_g ? `About ${fmtG(c.target_g)}` : 'Your usual amount',
-        c.bottle.dose_note ? h('span', { class: 'muted' }, ` · ${c.bottle.dose_note}`) : null),
-      h('div', { class: 'gauge', role: 'img', 'aria-label': 'Amount dispensed' },
-        h('span', { class: 'gauge-fill' }), c.target_g ? h('span', { class: 'gauge-target', style: `left:${100 / 1.5}%` }) : null),
-      h('p', { class: 'gauge-text' }),
-      h('p', { class: 'status-line live-status' }),
-      h('div', { class: 'routine-actions' },
-        h('button', { class: 'primary', onclick: applyStep }, c.coverage?.needed ? 'Apply' : 'Applied'),
-        h('button', { onclick: () => resolve('skip') }, 'Skip')));
-    renderLive(liveEl, c);
-    card = liveEl;
-  } else {
-    // Leave on / wait before the next layer: the routine holds here until the time is up
-    const timer = h('div', { class: 'timer', 'aria-live': 'off' });
-    const bar = h('span', { class: 'gauge-fill' });
-    const next = s.steps[s.index + 1];
-    card = h('div', { class: 'block wait-card' },
-      h('h2', { class: 'instruction' }, c.auto_applied && !c.coverage?.needed ? 'Apply it now, then let it absorb' : 'Let it absorb before the next layer'),
-      c.used_g ? statusLine(`${fmtG(c.used_g)} measured${c.target_g ? ` (about ${fmtG(c.target_g)} suggested)` : ''}${c.auto_applied ? ' by the scale' : ''}.`, 'ok') : null,
-      timer, h('div', { class: 'gauge' }, bar),
-      h('p', { class: 'muted' }, next ? `Next: ${next.name}` : 'This is the last step.'),
-      h('div', { class: 'routine-actions' }, h('button', { onclick: () => resolve('complete') }, 'Skip wait')));
-    const end = new Date(c.wait_until).getTime();
-    const total = c.timer_seconds * 1000;
-    let fired = false;
-    const tick = () => {
-      const leftMs = Math.max(0, end - Date.now());
-      const left = Math.ceil(leftMs / 1000);
-      timer.textContent = left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Done';
-      bar.style.width = `${100 * (1 - leftMs / total)}%`;
-      if (!left && !fired) { fired = true; resolve('complete'); }
-    };
-    tick();
-    tickTimer = setInterval(tick, 250);
-  }
-  view(
-    strip(c.bottle.led_position, c.status === 'selected' ? 'selected' : ''),
-    dockOnline ? null : h('div', { class: 'banner offline' }, "The dock isn't responding. You can still mark steps done here."),
-    h('p', { class: 'step-count' }, `Step ${s.index + 1} of ${s.total}`),
-    h('div', { class: 'step-head' },
-      thumb(c.bottle, 'thumb step-photo'),
-      h('div', {}, h('div', { class: 'product-name' }, tidy(c.bottle.name)),
-        h('p', { class: 'muted' }, [c.bottle.brand, c.bottle.category].filter(Boolean).join(', '), ' ',
-          c.required ? null : h('span', { class: 'badge' }, 'Optional')))),
-    c.application ? h('p', { class: 'how' }, c.application.text) : null,
-    c.reason && c.reason !== 'in your plan' ? h('p', { class: 'why' }, sentence(c.reason)) : null,
-    tapBanner(s),
-    card,
-    h('div', { class: 'block' }, h('h2', {}, s.routine === 'AM' ? 'Morning routine' : 'Evening routine'),
-      h('ol', { class: 'steps-list' }, s.steps.map((st, i) => h('li', { class: i === s.index ? 'current' : '' },
-        h('span', {}, st.name), h('span', { class: `status-${st.status}` }, statusLabel(st.status, i === s.index))))),
-      h('div', { class: 'actions' }, h('button', { class: 'link', onclick: abandon }, 'End routine early'))),
-  );
+  const resume = () => { Guide.open({ onEnd: abandon }); Guide.update(guideDesc(lastSession)); };
+  // behind the guide (seen only if it is closed): one way back in
+  view(h('div', { class: 'block' }, h('h2', {}, `${s.routine === 'AM' ? 'Morning' : 'Evening'} routine in progress`),
+    h('p', { class: 'muted' }, `Step ${s.index + 1} of ${s.total}: ${tidy(s.current.bottle.name)}`),
+    h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: resume }, 'Continue'),
+      h('button', { class: 'link', onclick: abandon }, 'End routine'))));
+  resume();
+  Guide.preload();
 }
 
-function saving(text) {
-  for (const b of document.querySelectorAll('.routine-actions button')) b.disabled = true;
-  const el = document.querySelector('.dose-card .live-status, .wait-card .status-line');
-  if (el) setStatusLine(el, text, 'busy');
-  else document.querySelector('.routine-actions')?.before(statusLine(text, 'busy'));
-}
-
-// The Apply camera's Done: store how it was applied (linked to this step), then on to the absorb wait.
+// The spreading stage is done: store how it was applied (linked to this step), then on to the absorb wait.
 async function sendCoverage(s, c, data) {
   try {
     const r = await api(`/api/sessions/${s.session_id}/steps/${c.step_id}/coverage`,
       { method: 'POST', body: { event_id: uuid(), ...data } });
-    if (r.session.outcome !== 'in_progress') { endedSession = r.session; lastSession = null; ApplyCamera.close(); return drawSummary(r.session); }
-    drawRoutine(r.session, $('dockBadge').hidden);
+    after(r.session);
   } catch (e) {
-    if (e.status === 409 && e.body?.session) { ApplyCamera.close(); drawRoutine(e.body.session, $('dockBadge').hidden); return; }
+    if (e.status === 409 && e.body?.session) { after(e.body.session); return; }
     throw e;
   }
+}
+
+function after(session) {
+  if (session.outcome !== 'in_progress') return finishRoutine(session);
+  lastSession = session;
+  if (Guide.isOpen()) Guide.update(guideDesc(session));
 }
 
 async function applyStep() {
   const s = lastSession;
   if (!s?.current || busy) return;
   busy = true;
-  saving('Saving and reading the scale…');
   try {
     const r = await api(`/api/sessions/${s.session_id}/steps/${s.current.step_id}/apply`, { method: 'POST', body: { event_id: uuid() } });
-    if (r.session.outcome !== 'in_progress') { endedSession = r.session; lastSession = null; return drawSummary(r.session); }
-    drawRoutine(r.session, $('dockBadge').hidden);
+    after(r.session);
   } catch (e) {
-    if (e.status === 409 && e.body?.session) drawRoutine(e.body.session, $('dockBadge').hidden);
+    if (e.status === 409 && e.body?.session) after(e.body.session);
     else if (e.status !== 401) toast(e.message);
   } finally {
     busy = false;
@@ -645,18 +938,13 @@ async function resolve(action) {
   const s = lastSession;
   if (!s?.current || busy) return;
   busy = true;
-  saving(action === 'skip' ? 'Skipping this step…' : 'Moving to the next step…');
   try {
     const r = await api(`/api/sessions/${s.session_id}/steps/${s.current.step_id}/${action}`,
       { method: 'POST', body: { event_id: uuid(), revision: s.revision } });
-    if (r.session.outcome !== 'in_progress') { endedSession = r.session; lastSession = null; return drawSummary(r.session); }
-    drawRoutine(r.session, $('dockBadge').hidden);
+    after(r.session);
   } catch (e) {
-    if (e.status === 409 && e.body?.session) {
-      toast('Updated from another device.');
-      const fresh = e.body.session;
-      if (fresh.outcome !== 'in_progress') { endedSession = fresh; drawSummary(fresh); } else drawRoutine(fresh, $('dockBadge').hidden);
-    } else if (e.status !== 401) toast(e.message);
+    if (e.status === 409 && e.body?.session) after(e.body.session);
+    else if (e.status !== 401) toast(e.message);
   } finally {
     busy = false;
   }
@@ -667,7 +955,7 @@ async function abandon() {
   if (!s || !confirm('End this routine now? Steps you have not done will count as not done.')) return;
   try {
     const r = await api(`/api/sessions/${s.session_id}/abandon`, { method: 'POST', body: { event_id: uuid() } });
-    endedSession = r.session; lastSession = null; drawSummary(r.session);
+    finishing = null; endedSession = r.session; lastSession = null; Guide.close(); drawSummary(r.session);
   } catch (e) { toast(e.message); }
 }
 
@@ -689,13 +977,22 @@ function scale5(label, labels, value, onPick) {
   return [h('p', { class: 'q' }, label), group, h('p', { class: 'muted scale-label' }, value ? labels[value - 1] : '')];
 }
 
+function photoSlot(sessionId) {
+  const slot = h('div', { class: 'block', hidden: true });
+  api(`/api/sessions/${sessionId}/photos`).then((pair) => {
+    const p = photoPair(pair);
+    if (p) { slot.replaceChildren(h('h2', {}, 'Before and after'), p); slot.hidden = false; }
+  }).catch(() => {});
+  return slot;
+}
+
 function drawSummary(s) {
   stopPolling();
-  clearInterval(tickTimer);
-  liveEl = null;
+  Guide.close();
   const done = s.steps.filter((x) => x.status === 'completed').length;
   const skipped = s.steps.filter((x) => x.status === 'skipped').length;
-  const title = { complete: 'Routine complete', partial: 'Routine finished with skips', abandoned: 'Routine ended' }[s.outcome] || 'Routine ended';
+  const which = s.routine === 'PM' ? 'Evening' : 'Morning';
+  const title = { complete: `${which} routine complete`, partial: `${which} routine complete`, abandoned: 'Routine ended' }[s.outcome] || 'Routine ended';
   const a = s.adherence;
   const PART_NAMES = { completion: 'Steps done', dose: 'Right amount', waits: 'Waits kept', bottle: 'Right bottle' };
   const score = a && a.score != null ? h('div', { class: 'block score-card' },
@@ -721,13 +1018,13 @@ function drawSummary(s) {
     scale5('How confident are you that you did it well?', CONFIDENCE, answers.confidence, (v) => { answers.confidence = v; }),
     note, h('div', { class: 'actions' }, saveBtn)) : null;
 
-  view(strip(null, ''),
+  view(
     h('div', { class: 'block' }, h('h2', {}, title),
       h('p', {}, `${done} done, ${skipped} skipped, ${s.total - done - skipped} not reached.`),
       h('ol', { class: 'steps-list' }, s.steps.map((st) => h('li', {}, h('span', {}, st.name),
         h('span', { class: `status-${st.status}` },
           st.status === 'completed' && st.used_g != null ? `${fmtG(st.used_g)}${st.target_g ? ` / ${fmtG(st.target_g)}` : ''}` : statusLabel(st.status, false) || 'Not reached'))))),
-    score, questions,
+    s.session_id ? photoSlot(s.session_id) : null, score, questions,
     h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => { endedSession = null; show('today'); } }, 'Back to Today')));
 }
 
@@ -1436,6 +1733,16 @@ function renderPlanEditor(plan, bottles, switcher, fromAuto) {
     h('div', { class: 'block-head' }, h('h2', {}, 'My own plan'), h('span', { class: 'muted' }, 'same every day you pick')),
     listEl, h('label', {}, addSel)), h('div', { class: 'actions' }, save, toAuto));
 }
+
+/* ---------- errors from the phone, to the server's client.log (the phone has no console to read) ---------- */
+
+window.reportClientError = (message) => {
+  if (!apiKey) return;
+  request('/api/client-log', { method: 'POST', body: { message: String(message).slice(0, 500), page: tab,
+    agent: navigator.userAgent.slice(0, 200) } }).catch(() => {});
+};
+window.addEventListener('error', (e) => window.reportClientError(`${e.message} at ${e.filename}:${e.lineno}`));
+window.addEventListener('unhandledrejection', (e) => window.reportClientError(`unhandled: ${e.reason?.message || e.reason}`));
 
 /* ---------- boot ---------- */
 

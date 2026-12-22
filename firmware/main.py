@@ -23,12 +23,33 @@ state = {
     'last_upload_status': None,
     'event_seq': 0,       # NFC taps and usage events
     'scale_cmd': None,    # zero/calibrate request from the app, delivered in a weights-upload reply
+    'power': 'on',        # 'on' or 'standby' (temperature only); the server sets it in upload replies
+    'last_ok': 0,         # ticks_ms of the last successful upload (standby fail-safe)
+    'sht_ok': True,       # the temperature sensor answered last time (standby needs it)
 }
 queue = SampleQueue(config.QUEUE_MAX)
 weights = SampleQueue(config.WEIGHT_QUEUE_MAX)
 events = []               # (path, body) waiting to be POSTed, oldest first
 i2c = I2C(0, sda=Pin(config.I2C_SDA), scl=Pin(config.I2C_SCL), freq=config.I2C_FREQ)
 sensor = SHT31(i2c, config.SHT31_ADDR)
+
+
+def set_power(mode):
+    """Switch between on and standby. The scale and NFC tasks see state['power'] and sleep or wake their chips."""
+    if mode not in ('on', 'standby') or mode == state['power']:
+        return
+    if mode == 'standby' and not state['sht_ok']:
+        # standby only sends temperature: with the sensor not answering the dock would go silent, so stay on
+        return
+    state['power'] = mode
+    standby = mode == 'standby'
+    net.set_power_save(standby)
+    try:
+        import machine
+        machine.freq(config.CPU_STANDBY_HZ if standby else config.CPU_ON_HZ)
+    except Exception as e:
+        print('[power] cpu freq not changed: %r' % (e,))
+    print('[power] %s' % mode)
 
 
 def now_iso():
@@ -49,10 +70,15 @@ async def sensor_task():
             t, rh = sensor.read()
             epoch = time.time() if state['synced'] else None
             queue.push(make_sample(config.DEVICE_ID, BOOT_ID, state['seq'], t, rh, started, epoch))
+            state['sht_ok'] = True
             print('[sht31] #%d %.2f C %.2f %%RH  queued=%d dropped=%d'
                   % (state['seq'], t, rh, len(queue), queue.dropped))
         except SensorError as e:
             state['read_errors'] += 1
+            if state['sht_ok']:
+                state['sht_ok'] = False
+                if state['power'] == 'standby':
+                    set_power('on')          # nothing to send in standby without temperature: stay reachable
             print('[sht31] read failed (%d so far): %s' % (state['read_errors'], e))
         # seq counts grid slots, so a gap in seq marks a missed interval
         due, missed = next_due(due, time.ticks_ms(), interval_ms, time.ticks_diff, time.ticks_add)
@@ -78,7 +104,30 @@ async def weight_task():
     buf = []
     errors = 0
     second = time.ticks_ms()
+    asleep = False
+    last_raw = None       # last 1 s median while awake
+    pre_sleep = None      # raw just before standby; the HX711's zero jumps 5-12 g over a power-down cycle
+    wake_raws = None      # first medians after waking, to restore the zero once they are steady
     while True:
+        if state['power'] == 'standby' and job is None:
+            if not asleep:
+                pre_sleep = last_raw
+                hx.power_down()
+                asleep = True
+                print('[scale] standby: HX711 powered down')
+            await asyncio.sleep_ms(500)
+            continue
+        if asleep:
+            hx.power_up()
+            asleep = False
+            await asyncio.sleep_ms(500)                       # first conversion after power-up
+            detector = UsageDetector(lift_g=config.LIFT_G)    # the bottle may have moved while asleep
+            buf = []
+            now = time.ticks_ms()
+            seq += max(0, time.ticks_diff(now, second) // 1000)   # the seconds asleep are a gap in seq
+            second = now
+            wake_raws = [] if pre_sleep is not None and cal.counts_per_g else None
+            print('[scale] awake')
         if hx.ready():
             try:
                 buf.append(hx.read())
@@ -90,6 +139,25 @@ async def weight_task():
         if time.ticks_diff(now, second) >= 1000:
             if buf:
                 raw = median(buf)
+                last_raw = raw
+                if wake_raws is not None:
+                    # Restore the zero after standby: steady for WAKE_STEADY_N s and within WAKE_REZERO_G of the
+                    # reading before sleep = power-up drift, not a bottle put on or taken off while asleep.
+                    wake_raws.append(raw)
+                    if len(wake_raws) >= config.WAKE_STEADY_N:
+                        recent = wake_raws[-config.WAKE_STEADY_N:]
+                        spread_g = abs((max(recent) - min(recent)) / cal.counts_per_g)
+                        shift_g = (median(recent) - pre_sleep) / cal.counts_per_g
+                        if spread_g <= config.WAKE_STEADY_G:
+                            if abs(shift_g) <= config.WAKE_REZERO_G:
+                                cal.offset += median(recent) - pre_sleep
+                                save_cal(config.SCALE_CAL_FILE, cal)
+                                report_scale({'kind': 'auto_zero', 'ok': True, 'offset': cal.offset,
+                                              'counts_per_g': cal.counts_per_g, 'shift_g': round(shift_g, 2),
+                                              'message': 'Zero restored after standby (%.1f g)' % shift_g})
+                            wake_raws = None
+                        elif len(wake_raws) > 30:
+                            wake_raws = None          # never settled (being used): leave the zero alone
                 cmd = state['scale_cmd']
                 if job is None and cmd and cmd.get('id') != done_cmd:
                     job = CalibrationJob(cmd.get('id'), cmd.get('kind'), cmd.get('grams'))
@@ -155,6 +223,16 @@ async def nfc_task():
     last_uid = None
     last_seen = 0
     while True:
+        if state['power'] == 'standby':
+            if nfc is not None:
+                try:
+                    nfc.power_down()
+                    print('[nfc] standby: PN532 powered down')
+                except Exception as e:
+                    print('[nfc] power down failed %r' % (e,))
+                nfc = None                                   # re-initialised (which wakes it) when back on
+            await asyncio.sleep(1)
+            continue
         if nfc is None:
             try:
                 reader = PN532_I2C(i2c)
@@ -210,13 +288,16 @@ async def flush(q, path):
         batch = q.peek(config.UPLOAD_BATCH)
         now_epoch = time.time() if state['synced'] else None
         samples = [to_payload(s, now_epoch, time.ticks_ms(), time.ticks_diff) for s in batch]
-        status, body = net.post_json(path, {'device_id': config.DEVICE_ID, 'samples': samples})
+        status, body = net.post_json(path, {'device_id': config.DEVICE_ID, 'samples': samples, 'power': state['power']})
         state['last_upload_status'] = status
         if status == 200:
+            state['last_ok'] = time.ticks_ms()
             q.ack(len(batch))
             state['uploaded'] += len(batch)
             if body and 'command' in body:      # weights replies carry any pending zero/calibrate request
                 state['scale_cmd'] = body['command']
+            if body and body.get('power'):      # every reply carries the mode the server wants
+                set_power(body['power'])
         elif status == 422:
             # The server rejected the batch's contents; retrying won't help.
             print('[upload] %s rejected 422, dropping %d: %s' % (path, len(batch), body))
@@ -232,7 +313,13 @@ async def flush(q, path):
 
 async def upload_task():
     failures = 0
+    state['last_ok'] = time.ticks_ms()
     while True:
+        # Fail-safe: the mode only arrives in upload replies, so a standby dock that can't upload wakes itself
+        # (everything on) rather than staying asleep where nobody can reach it.
+        if state['power'] == 'standby' and time.ticks_diff(time.ticks_ms(), state['last_ok']) > config.STANDBY_FAILSAFE_S * 1000:
+            print('[power] no upload for %d s: waking up' % config.STANDBY_FAILSAFE_S)
+            set_power('on')
         await asyncio.sleep(backoff_s(failures, config.UPLOAD_EVERY_S, config.UPLOAD_BACKOFF_MAX_S))
         if not net.wifi_up():
             continue

@@ -92,8 +92,10 @@ def test_dose_and_wait_times(conn):
     add(conn, 'Niacinamide 10% + Zinc 1%', 'Serum', dose_g=0.25)
     add(conn, 'Peptide Treatment', 'Serum', dose_note='Apply, then leave to absorb for 2 minutes.')
     steps = {s['bottle']['name']: s for s in recommend.recommend(conn, 'PM', MILD)['steps']}
+    # one serum per routine: the never-used ones take turns (both new here, so the first added)
     assert steps['Niacinamide 10% + Zinc 1%']['target_g'] == 0.25 and steps['Niacinamide 10% + Zinc 1%']['timer_seconds'] == 60
-    assert steps['Peptide Treatment']['timer_seconds'] == 120
+    assert 'Peptide Treatment' not in steps
+    assert recommend.wait_seconds({'dose_note': 'Apply, then leave to absorb for 2 minutes.'}, 'PM', False)[0] == 120
     assert steps['Clay Mask']['timer_seconds'] == 600 and steps['Clay Mask']['target_g'] is None
 
 
@@ -129,5 +131,32 @@ def test_eye_serum_before_eye_cream_and_no_sunscreen_wait(conn):
                            (name, cat)).lastrowid
         conn.execute("INSERT INTO bottles(product_id, created_at) VALUES (?, '2026-11-01')", (pid,))
     r = recommend.recommend(conn, 'AM', {'outdoor': None, 'indoor': None, 'uv_index': None})
-    assert [s['bottle']['name'] for s in r['steps']] == ['Génifique Yeux Light-Pearl', 'Génifique Yeux', 'Day SPF']
-    assert r['steps'][1]['timer_seconds'] == 30 and 'sunscreen' not in r['steps'][1]['reason']
+    # one eye product per routine (two eye creams add nothing); they take turns
+    assert [s['bottle']['name'] for s in r['steps']] == ['Génifique Yeux', 'Day SPF']
+    assert r['steps'][0]['timer_seconds'] == 30 and 'sunscreen' not in r['steps'][0]['reason']
+    assert any('used for this step today' in o['reason'] for o in r['left_out'])
+
+
+
+def test_one_serum_suited_to_the_time_of_day(conn):
+    add(conn, 'Niacinamide 10% + Zinc 1%', 'Serum')
+    add(conn, 'Vitamin C Suspension', 'Serum')
+    assert names(recommend.recommend(conn, 'AM', MILD)) == ['Vitamin C Suspension']
+
+
+def test_routine_is_capped_and_optional_steps_go_first(conn):
+    for name, cat in [('Gentle Cleanser', 'Cleanser'), ('Hydrating Toner', 'Toner'), ('Niacinamide Serum', 'Serum'),
+                      ('Eye Cream', 'Serum'), ('Day Lotion', 'Moisturiser'), ('Sun Fluid SPF 50', 'Sunscreen')]:
+        add(conn, name, cat)
+    rec = recommend.recommend(conn, 'AM', MILD)
+    assert len(rec['steps']) == recommend.MAX_PRODUCTS
+    assert 'Hydrating Toner' not in names(rec) and 'Eye Cream' in names(rec)
+    assert any('5 products or fewer' in o['reason'] for o in rec['left_out'])
+
+
+def test_skin_state_rules():
+    s = recommend.skin_state
+    assert s({'name': 'Foaming Cleanser', 'category': 'Cleanser'})['state'] == 'wet'
+    assert s({'name': 'Retinol 0.5%', 'category': 'Serum'})['state'] == 'dry'
+    assert s({'name': 'Hydra Cream', 'category': 'Moisturiser'})['state'] == 'damp'
+    assert s({'name': 'Niacinamide 10%', 'category': 'Serum'})['state'] is None

@@ -37,6 +37,14 @@ class HX711:
             raise HX711Error('saturated: check load-cell wiring')
         return value
 
+    def power_down(self):
+        """SCK held high for > 60 us puts the HX711 in power-down (~1 uA)."""
+        self.sck.value(1)
+
+    def power_up(self):
+        """SCK low wakes it; the first conversion is ready ~400 ms later (channel A, gain 128)."""
+        self.sck.value(0)
+
     def read_blocking(self, timeout_ms=1000):
         start = time.ticks_ms()
         while not self.ready():

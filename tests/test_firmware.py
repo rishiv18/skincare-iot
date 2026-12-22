@@ -90,9 +90,9 @@ def test_payload_is_accepted_by_the_batch_route(client):
     s2 = to_payload(make_sample('esp', 'b', 1, 21.1, 40.1, 0))
     r = client.post('/api/readings/batch', json={'device_id': 'esp', 'samples': [s1, s2]})
     assert r.status_code == 200, r.text
-    assert r.json() == {'saved': 2, 'duplicates': 0}
+    assert {k: v for k, v in (r.json()).items() if k != 'power'} == {'saved': 2, 'duplicates': 0}
     again = client.post('/api/readings/batch', json={'device_id': 'esp', 'samples': [s1]})
-    assert again.json() == {'saved': 0, 'duplicates': 1}
+    assert {k: v for k, v in (again.json()).items() if k != 'power'} == {'saved': 0, 'duplicates': 1}
 
 
 def ticks_add(a, b):

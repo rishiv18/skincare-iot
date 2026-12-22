@@ -1,0 +1,455 @@
+% Pareto Skin: DESE71003 Sensing & IoT coursework report.
+% Compile on Overleaf (pdfLaTeX). Upload this whole folder, including figures/.
+\documentclass[conference,10pt]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\graphicspath{{figures/}}
+
+\begin{document}
+
+% ---------------------------------------------------------------- cover page
+\begin{titlepage}
+\centering
+\vspace*{3cm}
+{\Large DESE71003 -- Sensing and Internet of Things\par}
+\vspace{0.4cm}
+{\large Imperial College London, Dyson School of Design Engineering\par}
+\vspace{2cm}
+{\Huge\bfseries Pareto Skin\par}
+\vspace{0.3cm}
+{\Large Skincare optimisation platform, providing user clarity in product usage, application and purchasing\par}
+\vspace{2cm}
+{\large Rishi Viswanath \quad CID: 02448362\par}
+\vspace{1.2cm}
+\begin{tabular}{rl}
+Code \& data: & \url{https://github.com/rishiv18/skincare-iot}\\
+Video: & \todo{YouTube link}\\
+Submitted: & 21 December 2026\\
+\end{tabular}
+\vfill
+\end{titlepage}
+\setcounter{page}{1}
+
+\title{Pareto Skin: Sensing How a Skincare Routine Is Actually Done}
+\author{\IEEEauthorblockN{Rishi Viswanath (CID 02448362)}
+\IEEEauthorblockA{Dyson School of Design Engineering, Imperial College London}}
+\maketitle
+
+\begin{abstract}
+People own more skincare products than they use well: they under-dose, miss parts of the face and drop steps
+as routines get longer. Pareto Skin is an IoT system that measures a routine instead of asking about it. An
+ESP32-S3 dock combines a load-cell weigh station (10\,Hz, median-filtered to 1\,Hz), an NFC reader that
+identifies each bottle, and an SHT31 that logs storage temperature and humidity every 30\,s. A phone web app
+tracks fingertips on the face with MediaPipe, and a FastAPI/SQLite server fuses these with outdoor weather and
+UV from Open-Meteo (15\,min) to plan each routine and score how closely it was followed. Over nine days the
+system logged 12{,}433 climate readings and 269{,}490 weight samples. Measured doses had a median of 0.40 of
+the target, the forehead was the least covered area (median 5\,\%), and storage humidity was almost independent
+of outdoor humidity ($r=0.18$, $n=425$), with its largest excursions caused by washing at the sink.
+\end{abstract}
+
+% ================================================================ I
+\section{Introduction}
+
+\subsection{Motivation}
+Skincare only works if it is applied in the right amount, to the whole face, consistently. Measured behaviour
+falls well short. In a tape-stripping study, users applied a median of 0.43\,mg/cm$^2$ of sunscreen against the
+2\,mg/cm$^2$ at which SPF is rated, about a fifth of the intended dose~\cite{devilla2011}. UV photography of
+84 participants found 11.1\,\% of the face missed with sunscreen and 16.6\,\% with SPF moisturiser, concentrated
+around the eyelids, and participants were unaware of the gaps~\cite{lourenco2019,pratt2017}. Adherence also
+falls with complexity: in an acne trial monitored with electronic caps, median adherence was 88\,\% for one
+product and 61\,\% for two~\cite{yentzer2010}. Topical treatments have the poorest adherence in
+dermatology~\cite{ahn2017}, and self-report overstates it compared with electronic monitoring~\cite{koehler2001}.
+
+\subsection{Existing solutions and gap}
+Existing tools record routines manually (checklist and diary apps) or recommend products from a skin photo.
+Electronic monitoring caps record \emph{when} a tube is opened but not how much is used or where it
+goes~\cite{koehler2001}. No consumer system I found measures the three quantities the studies above show
+going wrong (amount, coverage and sequence) during a real routine, or links them to the storage and weather
+conditions that should change the routine.
+
+\subsection{Objectives}
+\begin{enumerate}
+\item Measure dose (grams per application), coverage (per face area) and sequence (which bottle, in which
+order) during a routine, without manual logging.
+\item Collect at least a week of heterogeneous time series: storage climate, outdoor weather and UV, weight,
+NFC and camera events.
+\item Use the data to plan each routine and give feedback (an adherence score and per-area coverage).
+\item Make the analysis reproducible from the published code and data.
+\end{enumerate}
+
+% ================================================================ II
+\section{User Research and Requirements}
+I interviewed a 22-year-old skincare user, who owns ``more than 30'' products but regularly uses ``maybe six'',
+chooses them from ``TikTok or what my mum or friends recommend'' and wishes for ``a more structured routine'',
+and a Boots skincare adviser, who recommends products ``based on what works for me''. In store, near-identical
+products sat side by side: two jars from one brand's ``Skin Repair'' range, same size and price, one a rich
+night cream and one an SPF\,50 day moisturiser. I also filmed a friend's evening routine and reviewed it with
+her: she left the sink twice to find the next product and repeatedly checked which bottle was which. These
+observations were mapped on a FigJam board into seven user problems, each traced to the data that could answer
+it (Table~\ref{tab:map}). Storage and replenishment were added because the dock holds the bottles all day, so
+it can watch them between routines too.
+
+\begin{table}[t]
+\caption{User problems mapped to sensing and computation}
+\label{tab:map}
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright}p{2.2cm}>{\raggedright}p{1.6cm}X@{}}
+\toprule
+User problem & Data & Computation $\rightarrow$ output\\
+\midrule
+Which products today? & UV, outdoor T/RH, location & Rule-based planner (Sec.~\ref{sec:plan}) $\rightarrow$ routine\\
+What order? & Product type & Fixed layering order, actives that clash alternate\\
+Which bottle is this? & NFC tag, label text & Tag $\rightarrow$ bottle; label OCR $\rightarrow$ product\\
+How much? & Load cell & Settled before/after difference (Sec.~\ref{sec:dose})\\
+Covered my whole face? & Phone camera & Fingertip contact per face area (Sec.~\ref{sec:cov})\\
+Stored properly? & SHT31 & Hours outside the product's range in 7 days\\
+When to rebuy? & Load cell & Mass left $\div$ mean daily use\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+From this, the requirements were: R1 dose resolution better than 0.1\,g; R2 per-area coverage during
+application; R3 bottle identity without typing; R4 continuous storage logging with at most 30\,s gaps;
+R5 at least a week of unattended collection; R6 one instruction at a time, hands-free where possible (the user's
+hands are wet); R7 face images kept on the local machine.
+
+% ================================================================ III
+\section{System Architecture and Hardware}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_hw_photos.pdf}
+\caption{Hardware. (a) The dock is a zipped cosmetics bag: the phone sits in the propped-up lid facing the user
+and bottles are set on the weighing pad. (b) Electronics in the base. (c) First breadboard prototype with the
+bar load cell and NFC tags. (d) The SHT31 and PN532 boards before soldering.}
+\label{fig:hw}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=3mm and 6mm,
+  box/.style={draw, rounded corners=2pt, align=left, inner sep=3pt, text width=2.35cm},
+  arr/.style={-{Stealth[length=4pt]}, thick}]
+\node[box] (sht) {SHT31 T/RH\\ I$^2$C, 1/30\,s};
+\node[box, below=of sht] (hx) {HX711 load cell\\ 10\,Hz $\rightarrow$ 1\,Hz median};
+\node[box, below=of hx] (nfc) {PN532 NFC\\ I$^2$C, tag events};
+\node[draw, dashed, fit=(sht)(hx)(nfc), inner sep=4pt, label={[font=\scriptsize\bfseries]above:ESP32-S3 dock}] (dock) {};
+\node[box, right=14mm of hx, text width=2.5cm] (srv) {FastAPI server\\ SQLite (schema v10)\\ routine state machine\\ planner, scoring};
+\node[box, above=6mm of srv, text width=2.5cm] (om) {Open-Meteo API\\ T, RH, UV every 15\,min};
+\node[box, below=6mm of srv, text width=2.5cm] (ph) {Phone web app\\ MediaPipe face + hands\\ guided routine};
+\draw[arr] (dock.east) -- node[above, font=\tiny]{Wi-Fi} (srv.west);
+\draw[arr] (om) -- (srv);
+\draw[arr, <->] (ph) -- node[right]{HTTPS, API key} (srv);
+\end{tikzpicture}
+\caption{Architecture. The dock queues samples offline and stamps each with its own NTP time
+(\texttt{sampled\_at}), so uploads that arrive late keep the correct time.}
+\label{fig:arch}
+\end{figure}
+
+Fig.~\ref{fig:arch} shows the system and Fig.~\ref{fig:hw} the hardware. The dock is an ESP32-S3 running
+MicroPython with three sensors (Table~\ref{tab:hw}). It posts JSON over Wi-Fi to a FastAPI server on a laptop,
+which stores every source in one SQLite database. A logger polls Open-Meteo every 15\,min for outdoor
+temperature, humidity and UV, and an iPhone Shortcut reports the phone's location roughly every two hours, so
+the planner knows the weather where the user actually was. The phone app is served over HTTPS (needed for
+camera access) and runs MediaPipe Face Landmarker and Hand Landmarker in the browser~\cite{mediapipe}, so video
+never leaves the phone; only per-area results and optional before/after photos are sent to the laptop.
+
+\begin{table}[t]
+\caption{Sensors and data sources}
+\label{tab:hw}
+\scriptsize
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright}p{1.45cm}>{\raggedright}p{1.45cm}>{\raggedright}p{1.0cm}X@{}}
+\toprule
+Source & Measures & Rate & Notes\\
+\midrule
+SHT31 & Storage T, RH & 1/30\,s & $\pm$0.3\,$^\circ$C, $\pm$2\,\%RH (datasheet)\\
+HX711 + load cell & Mass & 10\,Hz $\rightarrow$ 1\,Hz & 24-bit ADC; noise 0.059\,g SD\\
+PN532 & Bottle tag & Event & One NFC sticker per bottle\\
+Phone camera & Fingertip contact & 15--27\,fps & 478 face, 21 hand landmarks\\
+Open-Meteo & Outdoor T, RH, UV & 1/15\,min & Live poll, history backfill\\
+Phone location & Position & $\approx$2\,h & Weather at that place\\
+Open Beauty Facts & Product data & On demand & $\approx$55k products, local index\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The first weighing design placed one bottle permanently on the load cell, which tied the scale to a single
+product. It became a \emph{weigh station}: every bottle is set on the pad, lifted to dispense and set back, so
+one load cell serves the whole routine and NFC says which bottle it was. An LED strip was prototyped to show
+the next bottle, but was dropped once the phone could give the same cue on screen, which removed a power-hungry
+part and a source of wiring faults. The total hardware cost was \pounds48.58, within the \pounds50 budget.
+
+Products are added by scanning the barcode or, when it is missing, by pointing the camera at the label
+(Fig.~\ref{fig:app}c,d). Frames are read with the laptop's built-in OCR (about 21\,ms per frame), and the words
+are matched against a local index of the Open Beauty Facts database, scoring 70\,\% on name words found on the
+label and 30\,\% on the brand. The match supplies the product type, which the planner needs.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_app_screens.pdf}
+\caption{Phone app. (a) Home screen with the routine planned for the evening and the latest dock readings.
+(b) A guided step: the sub-steps (scan the tag, weigh, apply), one instruction, a timer, and the coverage
+overlay, where red marks face areas not yet touched. (c, d) Adding a bottle from a photo of its label.}
+\label{fig:app}
+\end{figure*}
+
+% ================================================================ IV
+\section{Signal Processing and Algorithms}
+
+\subsection{Dose from the weight series}\label{sec:dose}
+The HX711 is read at 10\,Hz and each second's ten raw counts $c_k$ are reduced to their median, which rejects
+the impulsive spikes of a hand pressing a pump while keeping the step change of a bottle being lifted:
+\begin{equation}
+m_t = \frac{\operatorname{median}(c_{10t},\dots,c_{10t+9}) - c_0}{s},
+\end{equation}
+where $c_0$ is the zero offset and $s$ the span in counts per gram, set once with a known mass. A reading is
+\emph{stable} when three consecutive on-pad samples ($m>3$\,g) lie within a band of 0.6\,g; their median is used.
+For the current bottle the dose is
+\begin{equation}
+d = m_{\text{start}} - m_{\text{end}}, \qquad \text{counted if } d \ge 0.05\,\text{g},
+\end{equation}
+where $m_{\text{start}}$ is the first stable reading after the pad was seen empty and $m_{\text{end}}$ the stable
+reading after the bottle returns (Fig.~\ref{fig:signal}b). A new stable weight more than $\max(5\,\text{g},
+15\,\%)$ from the last one is treated as a different bottle, and anything lighter than 15\,g is a drifted empty
+pad, not a bottle.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_e5_loadcell_signal.pdf}
+\caption{Load-cell signal (1\,Hz medians). (a) Empty pad for 60\,s; the band is $\pm1$\,SD. (b) A real cleanser
+application: the bottle is lifted twice and the settled readings before and after differ by 0.33\,g.}
+\label{fig:signal}
+\end{figure}
+
+\emph{Automatic re-zero.} An empty pad drifts with temperature (Fig.~\ref{fig:signal}a). When ten consecutive
+1\,s readings lie within 3\,g of zero and within a 1\,g band of each other, the offset moves to their median if the
+shift exceeds 0.3\,g. Over the collection period this ran 77 times, with a mean shift of 0.83\,g. With the pad
+empty, the median standard deviation over 60\,s windows was 0.059\,g, so R1 is met with margin.
+
+\subsection{Coverage from fingertip contact}\label{sec:cov}
+Each frame, MediaPipe returns 478 face landmarks and 21 landmarks per hand. The face is divided into areas
+(forehead, nose, cheeks, chin, around the eyes) taken from the canonical face mesh. A face point $p$ is touched
+in a frame if a fingertip $f$ is within $r$ of it,
+\begin{equation}
+\lVert f - p\rVert < r\,w, \qquad r = 0.05,
+\end{equation}
+where $w$ is the face width measured in 3-D, so the radius stays constant as the head turns. Before measuring, $x$ is
+scaled by the frame's aspect ratio, because MediaPipe normalises $x$ and $y$ to width and height separately.
+A point counts as covered after it has been touched in $\ge3$ frames (a debounce), and area coverage is the
+fraction of its points covered, weighted by each point's skin area. Two gates remove false contacts: a fingertip
+within 0.07$w$ of the thumb tip is pinched (holding a dropper), and a hand larger than 0.5$w$ with the index or
+middle finger bent more than 50$^\circ$ is gripping (holding a glass or bottle). Both are counted separately as
+applicator touches, not as coverage. Uncovered areas are shown live in red (Fig.~\ref{fig:app}b). Combining
+coverage with the dose gives an estimated mg/cm$^2$ for each area.
+
+\subsection{Routine planning from conditions}\label{sec:plan}
+The planner chooses at most five products, one per step, in a fixed layering order (cleanser, toner, serum, eye,
+moisturiser, sunscreen). Its rules use the fused data:
+\begin{itemize}
+\item Sunscreen is required in the morning when the UV index is $\ge3$ (WHO ``moderate'').
+\item A richer moisturiser is chosen when outdoor temperature is below 8\,$^\circ$C, or outdoor or indoor RH is
+below 45\,\%, and also in the evening after a day out in such air (from the phone's location history).
+\item After a day out under UV $\ge6$, strong evening actives (retinoids, acids) wait a night.
+\item Actives that clash (e.g.\ retinoid and acid) alternate days.
+\item A bottle stored outside its range (5--30\,$^\circ$C; 5--25\,$^\circ$C for vitamin C and retinoids) for 6\,h or
+more in the last week is flagged. Gaps longer than 5\,min count as unknown, not as in range.
+\end{itemize}
+
+\subsection{Adherence score}
+Each routine is scored out of 100 from four parts, re-weighted over the parts that could be measured:
+\begin{equation}
+A = 100\,\frac{\sum_i w_i a_i}{\sum_i w_i}, \quad
+a_{\text{dose}} = \frac{1}{n}\sum_{j}\max\!\Big(0,\,1-\frac{|d_j - d_j^*|}{d_j^*}\Big),
+\end{equation}
+with weights 0.5 for completed required steps, 0.25 for dose accuracy against target $d^*$, 0.15 for waits not
+skipped and 0.1 for correct-bottle taps. The recorded evening routine scored
+$A = (0.5\cdot0.667 + 0.25\cdot0.457 + 0.1\cdot1.0)/0.85 = 64$; it had no timed waits, so that part was left out.
+
+\subsection{Time-series analysis}
+To compare storage and outdoor climate, the 30\,s indoor series was averaged into the 15\,min Open-Meteo slots
+and Pearson's $r$ computed over slots with both values. Humidity events were detected as samples more than
+4\,\%RH above a 2\,h rolling median, a robust baseline that follows slow weather changes but not the minutes-long
+plume of a hot tap. Samples with an uncertain timestamp (before NTP sync) were excluded, and plotted series
+break at gaps instead of interpolating across them.
+
+% ================================================================ V
+\section{Results}
+
+\subsection{Data collected}
+From 13 to 21 December the dock recorded 12{,}433 climate readings and 269{,}490 weight samples, alongside 851
+outdoor weather records, 57 dose events, 29 NFC taps, 20 routine sessions with 20 coverage records, and 36 phone
+locations. A 15--17 December gap in the dock data (Sec.~\ref{sec:problems}) was left as a gap. For outdoor weather,
+366 of about 670 slots in the week were filled from Open-Meteo's history and marked as such. On the 298 slots
+with both a live value and a history value they differed by 0.43\,$^\circ$C and 3.3\,\%RH on average, which bounds
+the error of that choice.
+
+\subsection{Storage climate versus outdoor weather}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_e1_humidity_week.pdf}
+\caption{Storage (dock) and outdoor relative humidity over the collection week. Markers show detected humidity
+spikes.}
+\label{fig:week}
+\end{figure}
+Indoors the dock read $23.5\pm2.0$\,$^\circ$C and $48.0\pm4.7$\,\%RH, against $8.9\pm2.2$\,$^\circ$C and
+$86.6\pm5.8$\,\%RH outdoors (Fig.~\ref{fig:week}). Storage RH barely followed outdoor RH ($r=0.18$, $n=425$)
+and temperature not at all ($r=-0.03$), so outdoor weather is a poor proxy for storage conditions and the dock's
+own sensor is needed. Twelve humidity spikes were detected. Fig.~\ref{fig:fusion} fuses the climate, weight and
+step series for the recorded routine: humidity rose from 49.4\,\% to 65.8\,\% while the face was being washed,
+peaking at 17:29:32, and the largest spikes of the week (+11.7 and +15.7\,\%RH on 21 December) both
+coincide with routines at the sink. The useful signal for storage is therefore the bathroom's own use, not the
+weather.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_e2_routine_fusion.pdf}
+\caption{One evening routine, fusing storage humidity, weight on the pad and the routine's steps.}
+\label{fig:fusion}
+\end{figure}
+
+\subsection{Dose and coverage}
+Across the 11 measured doses with a target, the median was 0.40 of the target and only 2 of 11 fell within
+$\pm25\,\%$ (Fig.~\ref{fig:dose}). For example, the cleanser target was 1.0\,g and measured doses ranged from 0.10 to
+0.69\,g. This matches the under-dosing reported for sunscreen~\cite{devilla2011}. Across 18 applications, median
+coverage was highest on the cheeks (right 81\,\%, left 74\,\%) and lowest on the forehead (5\,\%) and around the
+eyes (32\,\%), Fig.~\ref{fig:cov}. The low eye-area coverage agrees with the UV-camera studies~\cite{pratt2017,lourenco2019}. The low forehead
+coverage may be partly a measurement effect, for example fingers near the hairline being detected less reliably due to my fringe.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_e3_dose_vs_target.pdf}
+\caption{Measured dose against target for each product application ($n=11$). The shaded band is $\pm25\,\%$.}
+\label{fig:dose}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_e4_coverage_by_area.pdf}
+\caption{Coverage by face area across 18 applications.}
+\label{fig:cov}
+\end{figure}
+
+\subsection{Validation}
+\emph{Scale accuracy.} An iPhone 17 Pro (advertised mass 206\,g) was placed on the pad 20 times; the mean error
+was 0.1\,g, which meets R1.
+
+\emph{Coverage.} The tracker was checked by replaying recorded routines through the same code. The thumbs-up
+gesture used to move on with wet hands failed in 149 of 151 frames of one test video. The cause was the aspect bug above:
+on a portrait camera, a thumb measured shorter than half its real length against a sideways fist. Scaling $x$ by the aspect
+fixed it, and the clip is now a regression test.
+
+\emph{Software.} 257 automated tests cover the station logic, adherence, planner, coverage, migrations and API,
+including replays of real recorded data. A design-stage dock emulator (\texttt{tools/dock\_emulator.py}) sends
+the same HTTP messages as the firmware. It was used to build and test the routine loop before the hardware was
+assembled, and is itself tested.
+
+% ================================================================ VI
+\section{Integration and IoT Considerations}
+The integration is two-way. The dock streams to the server, and the server sends commands back in its upload
+replies: the app's \emph{Zero} and \emph{Calibrate} buttons queue a job that the dock performs on its next
+steady readings and reports back, and a power mode puts the dock in a low-rate standby outside routines. The
+firmware queues samples while offline and replays them with their original timestamps and sequence numbers, so
+gaps can be told apart from lost uploads. On the server, a supervisor started at logon checks each port and
+restarts a hung process, and \texttt{collection\_status.py} reports daily completeness.
+
+\emph{Security and privacy.} Every request needs an API key. The phone uses HTTPS with a locally issued
+certificate. Location is reached over Tailscale rather than an open port. Face video is processed on the phone, and
+photos stay on the laptop (R7). Keys, the home location and photos are excluded from the repository.
+
+\emph{Scaling.} The laptop server would move to a cloud host with one key per dock. SQLite would be replaced by
+a time-series store, and MQTT would replace polling for the commands sent back to the dock. The planner and
+scoring are pure functions over stored data, so they would move unchanged.
+
+% ================================================================ VII
+\section{Planning and Development}\label{sec:problems}
+\begin{table}[t]
+\caption{Project phases}
+\label{tab:phases}
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+Dates & Work\\
+\midrule
+25 Oct -- 4 Nov & Sensing set-up: SHT31 to FastAPI, weather logger, NFC, first combined test\\
+14 -- 20 Nov & Design spec, server, routine state machine, emulator, app, offline firmware queue\\
+29 Nov & Load-cell prototype\\
+4 -- 12 Dec & Paused (health)\\
+13 -- 19 Dec & All sensors on the ESP32-S3, weigh station, week-long collection\\
+20 -- 21 Dec & Guided routine, coverage tracking, analysis and figures\\
+\bottomrule
+\end{tabularx}
+\end{table}
+Table~\ref{tab:phases} summarises the phases. Every change was recorded in a development log (\texttt{docs/DEVLOG.md})
+with its cause, fix and check. Three problems shaped the design most:
+\begin{itemize}
+\item \emph{Missing data.} Early on, only about one day in seven was collected, because the server ran only inside a
+terminal session and the laptop slept with the lid closed. Fix: a logon task plus supervisor, lid-close set to
+``do nothing'', and the weather backfill above. The 15--17 December dock gap predates the fix.
+\item \emph{Phantom doses.} An empty pad drifting off zero, and the previous bottle still on the pad, were read as
+doses when a routine started. Fix: automatic re-zero, a 15\,g minimum bottle mass, and readings that only count
+after the pad is seen empty or the step's own tag is read.
+\item \emph{False coverage.} Drinking from a glass filled the face map, because in 2-D a hand holding a glass overlaps
+the face. Fix: the grip gate, measured on recordings, and counting only during the apply step.
+\end{itemize}
+
+% ================================================================ VIII
+\section{Reproducibility}
+The repository contains the firmware (\texttt{firmware/}), server and planner (\texttt{app/}), phone app
+(\texttt{static/}, \texttt{coverage/}), tests and the exported dataset (\texttt{dataset/}, exported by \texttt{export\_data.py}). The steps are:
+(1) \texttt{pip install -r requirements.txt}; (2) \texttt{python -m pytest} (257 tests); (3)
+\texttt{python scripts/make\_figures.py} regenerates Figs.~\ref{fig:week}--\ref{fig:cov} and every number in
+Section~V from the database, opened read-only, and \texttt{report/make\_report\_figures.py} regenerates
+Fig.~\ref{fig:signal}; (4) \texttt{tools/dock\_emulator.py} runs the routine loop
+without hardware. Each derived value is stored with the version of the method that produced it (e.g.\
+\texttt{weigh-station}, \texttt{adherence-v1}), so results can be traced to the rule that made them.
+
+% ================================================================ IX
+\section{Limitations and Future Work}
+The data come from one user over nine days, so the dose and coverage findings describe one person's habits, not
+a population. Some figures rest on small samples ($n=11$ doses, 18 applications), and the scale was only
+calibrated partway through, so doses before then are unavailable. Dose targets are general guidance, not
+prescriptions. Coverage measures fingertip contact, not product on skin, so a UV-camera comparison as
+in~\cite{lourenco2019} would validate it. Next steps are a multi-week study with several users, feedback on
+trends across weeks rather than one score per routine, and a cloud deployment.
+
+\section{Conclusion}
+Pareto Skin measures amount, coverage and sequence during real routines, and combines them with storage climate,
+weather, UV and location to plan each routine and score it. The week of data reproduced, for one user, the
+problems reported in the literature: doses near 40\,\% of target and a consistently missed forehead. It also
+showed that storage humidity is driven by use of the bathroom rather than by the weather.
+
+\section*{Declaration of AI Use}
+After each subsystem within Pareto Skin was planned and designed, ClaudeCode (Anthropic) was primarily used as the code executor for code files, including unit testing, integration testing and systems testing. ClaudeCode was also used for code restructures, debugging and development logging.
+
+\begin{thebibliography}{9}
+\bibitem{devilla2011} D.~De Villa \emph{et al.}, ``Reapplication improves the amount of sunscreen, not its
+regularity, under real life conditions,'' \emph{Photochem.\ Photobiol.}, vol.~87, no.~2, pp.~457--460, 2011,
+doi:10.1111/j.1751-1097.2010.00856.x.
+\bibitem{lourenco2019} E.~A.~J. Lourenco \emph{et al.}, ``Application of SPF moisturisers is inferior to
+sunscreens in coverage of facial and eyelid regions,'' \emph{PLoS ONE}, vol.~14, no.~4, e0212548, 2019,
+doi:10.1371/journal.pone.0212548.
+\bibitem{pratt2017} H.~Pratt \emph{et al.}, ``UV imaging reveals facial areas that are prone to skin cancer are
+disproportionately missed during sunscreen application,'' \emph{PLoS ONE}, vol.~12, no.~10, e0185297, 2017,
+doi:10.1371/journal.pone.0185297.
+\bibitem{yentzer2010} B.~A. Yentzer \emph{et al.}, ``Simplifying regimens promotes greater adherence and outcomes
+with topical acne medications: a randomized controlled trial,'' \emph{Cutis}, vol.~86, no.~2, pp.~103--108, 2010.
+\bibitem{ahn2017} C.~S. Ahn \emph{et al.}, ``Adherence in dermatology,'' \emph{J.\ Dermatol.\ Treat.}, vol.~28,
+no.~2, pp.~94--103, 2017, doi:10.1080/09546634.2016.1181256.
+\bibitem{koehler2001} A.~M. Koehler and H.~I. Maibach, ``Electronic monitoring in medication adherence
+measurement: implications for dermatology,'' \emph{Am.\ J.\ Clin.\ Dermatol.}, vol.~2, no.~1, pp.~7--12, 2001,
+doi:10.2165/00128071-200102010-00002.
+\bibitem{mediapipe} C.~Lugaresi \emph{et al.}, ``MediaPipe: A framework for building perception pipelines,''
+arXiv:1906.08172, 2019.
+\end{thebibliography}
+
+\end{document}

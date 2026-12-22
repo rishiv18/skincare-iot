@@ -128,6 +128,10 @@ class PN532_I2C:
         if ack != b"\x01" + _ACK:
             raise OSError("No ack received")
 
+    def power_down(self):
+        """Low-power mode until the next I2C command (WakeUpEnable bit 7: I2C). Re-run set_mode() after waking."""
+        self.write_cmd(_CMD_PowerDown, [0x80])
+
     def firmware_version(self):
         """
         Returns the firmware version of the PN532 as an array having IC ver, Firmware ver, Frimware rev, support values

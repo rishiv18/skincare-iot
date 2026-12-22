@@ -12,17 +12,25 @@ except ImportError:          # older MicroPython builds
 import config
 
 wlan = network.WLAN(network.STA_IF)
+POWER = {'standby': False}      # set by main.set_power, so a reconnect keeps the right Wi-Fi mode
 
 
 def wifi_up():
     return wlan.active() and wlan.isconnected()
 
 
+def set_power_save(on):
+    """Wi-Fi modem sleep is NOT used, even in standby: on 2026-12-21 it made the standby dock's uploads fail
+    for over an hour (the laptop's replies were missed), and the mode only travels in upload replies, so it
+    could never be woken. Kept as a no-op so the power code stays in one place."""
+    POWER['standby'] = on
+
+
 def begin_connect():
     """Start (or restart) a connection attempt without waiting for it."""
     wlan.active(True)
     try:
-        # Modem sleep makes the ESP32 miss packets (~300 ms pings, timed-out HTTP). The dock is mains powered.
+        # Modem sleep makes the ESP32 miss packets (~300 ms pings, timed-out HTTP), so it is always off.
         wlan.config(pm=wlan.PM_NONE)
     except (AttributeError, ValueError, OSError):
         pass

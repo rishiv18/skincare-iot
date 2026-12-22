@@ -3,7 +3,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app import clock, plans
+from app import clock, plans, power
 from app.auth import require_key
 from app.catalogue import bottle_view
 from app.db import transaction, write_plan_version
@@ -53,6 +53,7 @@ def put_plan(routine: Routine, plan: PlanIn, conn=Depends(get_conn)):
 def today(request: Request, conn=Depends(get_conn)):
     """Today's morning and evening routines: chosen automatically (with reasons) or from the saved plan."""
     day = plans.local_today(request.app.state.settings)
+    power.note_app(conn)                      # opening the app wakes the dock (within ~30 s)
     out = {'local_date': day.isoformat()}
     for routine in ('AM', 'PM'):
         p = plans.planned(conn, routine, day)
@@ -60,6 +61,7 @@ def today(request: Request, conn=Depends(get_conn)):
         out[routine] = [{**s, 'required': bool(s['required'])} for s in p['steps']]
         out[f'{routine}_mode'] = p['mode']
         out[f'{routine}_left_out'] = p['left_out']
+    out['history'] = plans.history(conn, day)
     return out
 
 

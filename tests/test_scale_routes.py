@@ -12,7 +12,7 @@ def test_weight_batch_is_saved_and_deduplicated(client, env):
     s2 = to_payload(make_weight('esp', 'b', 1, -180000, None, 0))      # uncalibrated: grams null
     r = client.post('/api/weights/batch', json={'device_id': 'esp', 'samples': [s1, s2]})
     assert r.status_code == 200, r.text
-    assert r.json() == {'saved': 2, 'duplicates': 0, 'command': None}
+    assert {k: v for k, v in (r.json()).items() if k != 'power'} == {'saved': 2, 'duplicates': 0, 'command': None}
     assert client.post('/api/weights/batch', json={'device_id': 'esp', 'samples': [s1]}).json()['duplicates'] == 1
     rows = query(env, 'SELECT sample_id, raw, grams, time_quality FROM weights ORDER BY seq')
     assert [tuple(r) for r in rows] == [('esp-b-w0', -119150, 0.4, 'synced'), ('esp-b-w1', -180000, None, 'uncertain')]
@@ -31,8 +31,8 @@ def usage(event_id, lifted, returned, used=2.0):
 
 def test_usage_event_is_idempotent(client):
     body = usage('esp-b-u1', '2026-11-16T07:00:00+00:00', '2026-11-16T07:00:30+00:00')
-    assert client.post('/api/usage', json=body).json() == {'saved': True, 'duplicate': False}
-    assert client.post('/api/usage', json=body).json() == {'saved': False, 'duplicate': True}
+    assert {k: v for k, v in (client.post('/api/usage', json=body).json()).items() if k != 'power'} == {'saved': True, 'duplicate': False}
+    assert {k: v for k, v in (client.post('/api/usage', json=body).json()).items() if k != 'power'} == {'saved': False, 'duplicate': True}
     [u] = client.get('/api/usage').json()
     assert u['used_g'] == 2.0 and u['product'] is None
 

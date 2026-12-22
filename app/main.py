@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 from app import clock
 from app.config import REPO, get_settings
 from app.db import init_db
-from app.routes import barcode, catalogue, dock, health, ingest, locations, plans, scale, sessions
+from app.routes import barcode, catalogue, dock, health, ingest, locations, photos, plans, scale, sessions
 
 STATIC = REPO / 'static'
 COVERAGE = (REPO / 'coverage').resolve()
@@ -60,7 +60,7 @@ def create_app() -> FastAPI:
             f.write(line.replace(settings.api_key or '<no key set>', '<key>'))
         return response
 
-    for module in (health, ingest, catalogue, barcode, plans, sessions, dock, scale, locations):
+    for module in (health, ingest, catalogue, barcode, plans, sessions, dock, scale, locations, photos):
         app.include_router(module.router)
 
     @app.get('/')

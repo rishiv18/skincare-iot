@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from app import clock
@@ -57,3 +57,38 @@ def planned(conn, routine: str, local_date: date) -> dict:
         steps.append({**st, 'bottle': b, 'reason': 'in your plan',
                       'target_g': dose or TYPICAL_DOSE.get(b['category'], (None, None))[0]})
     return {'mode': mode, 'conditions': cond, 'steps': steps, 'left_out': []}
+
+
+DONE = ('complete', 'partial')          # a routine counts as done when it was finished, even with skips
+
+
+def history(conn, today: date, days: int = 84) -> dict:
+    """Routines finished per day for the home screen: today's state per routine, and a day-by-day grid
+    (0, 1 or 2 routines) over the last `days` days, ending today."""
+    start = today - timedelta(days=days - 1)
+    rows = conn.execute(
+        "SELECT s.local_date, s.routine, s.outcome, s.ended_at, "
+        "(SELECT COUNT(*) FROM session_steps t WHERE t.session_id=s.id AND t.status='completed') AS done, "
+        "(SELECT COUNT(*) FROM session_steps t WHERE t.session_id=s.id) AS total "
+        "FROM sessions s WHERE s.local_date >= ? AND s.outcome IN ('complete','partial') ORDER BY s.ended_at",
+        (start.isoformat(),)).fetchall()
+    by_day: dict[str, set] = {}
+    today_done = {}
+    for r in rows:
+        by_day.setdefault(r['local_date'], set()).add(r['routine'])
+        if r['local_date'] == today.isoformat():
+            today_done[r['routine']] = {'outcome': r['outcome'], 'ended_at': r['ended_at'],
+                                        'done': r['done'], 'total': r['total']}
+    grid = []
+    for i in range(days):
+        d = (start + timedelta(days=i)).isoformat()
+        done = by_day.get(d, set())
+        grid.append({'date': d, 'count': len(done), 'AM': 'AM' in done, 'PM': 'PM' in done})
+    week = grid[-7:]
+    streak = 0
+    for cell in reversed(grid):
+        if cell['count'] == 0 and cell['date'] != today.isoformat():
+            break
+        streak += 1 if cell['count'] else 0
+    return {'today': today_done, 'grid': grid, 'week_done': sum(c['count'] for c in week), 'week_possible': 14,
+            'streak_days': streak}
